@@ -694,17 +694,24 @@ class ThreedimSqrsimu(object):
 #
 class sedFoamPostPro(object):
     def __init__(self,path = None ,simu = None,
-                 asint = 0.60, asups = 0.08,
-                 rho = 1000, 
+                 asint = 0.57, asusp = 0.08,
+                 rho = 1000, rhos = 2650, 
+                 ds = 260e-6, nu = 1.0e-6,  
                  delete_mesh = False,delete_PostProFiles = False, 
                  FolderSaveFiles = 'constant', PostProFilesToDelete = ['alphainterface.h5']):
         
+        # Physical constants (not a parameter of the function)
+        self.g = 9.81 #Gravitational acceleration [m/s2]
+        
         ## -- 
         self.asint = asint #Volume fraction limit for the bed
-        self.asusp = asups #Volume fraction limit for suspension
+        self.asusp = asusp #Volume fraction limit for suspension
         self.FolderSaveFiles = FolderSaveFiles
         self.PostProFilesToDelete = PostProFilesToDelete
-        self.rho = rho
+        self.rho = rho #Density of water [kg/m3]
+        self.rhos = rhos #Density of sediments [kg/m3]
+        self.ds = ds #Diameter of sediment grains [m]
+        self.nu = nu #Kinematic viscosity of fluid [m2/s]
         ## --
 
         if path == None and simu == None:
@@ -818,7 +825,7 @@ class sedFoamPostPro(object):
         self.nz = nz
         self.pbed = pbed
         self.pointer = pointer
-        self.createtime()
+        self.createtime()#Keep unstructured array (to compute profikles with 'get_profiles.py')
     
 
 
@@ -871,8 +878,10 @@ class sedFoamPostPro(object):
                (average over depth) [-]
              - phis_susp : Average fraction of volume fraction in suspension layer 
                (average over depth) [-]
-             - transport_rate : Integrated over depth the quantity: phis * (velcoity of particles) [m²/s]
+             - transport_rate : Integrated over depth the quantity: phis * (velcoity of particles) / (rhos * omega_0 * ds) [-]
              - ustar_simu : Friction velocity at the bed [m/s]
+             - transport_rate_Yang_et_Nepf : Transport rate using Yang et Nepf law (2018) [-]
+             - error_transport : Error of transport between simulation and transport_rate_Yang_et_Nepf [%]
 
         """
         k = -1 #Index for the time
@@ -884,32 +893,78 @@ class sedFoamPostPro(object):
             self.phis_susp = np.zeros((self.n2d, self.Nt)) #Average value of volume fraction in supsension layer
             self.transport_rate = np.zeros((self.n2d, self.Nt)) #Integrated value of transport rate above the bed
             self.ustar_simu = np.zeros((self.n2d, self.Nt)) #Friction velocity at the bed 
-            
+            self.kt_star = np.zeros((self.n2d, self.Nt)) #Dimensionless TKE
+            self.transport_rate_Yang_et_Nepf = np.zeros((self.n2d, self.Nt)) #Transport rate using Yang et Nepf law (2018)
+            self.error_transport = np.zeros((self.n2d, self.Nt)) #Error in transport rate 
 
             #Define array of 'ordered' quantities from OF 
             alpha = np.zeros((self.n2d, self.nz, self.Nt))
             U_a = np.zeros((self.n2d, self.nz, self.Nt))
             ustar_simu = np.zeros((self.n2d, self.nz, self.Nt))
+            kt_star = np.zeros((self.n2d, self.nz, self.Nt))
+            transport_rate_Yang_et_Nepf = np.zeros((self.n2d, self.nz, self.Nt))
+            error_transport = np.zeros((self.n2d, self.nz, self.Nt))
 
             for t in tqdm(self.tread):
                 print("Reading time: %s s" % t)
                 k = k + 1
 
-                #Read 'unstructured' data from OF and 'order' it 
-                # - Volume fraction of particles
-                alphauns = fluidfoam.readscalar(self.directory , t, "alpha.a", verbose=True, precision=13)
-                alpha[:, :, k] = alphauns[self.pointer]
-                # - Velocity of particles (streamwise direction)
-                U_auns = fluidfoam.readvector(self.directory , t, "U.a", verbose=True, precision=13)[0]
-                U_a[:, :, k] = U_auns[self.pointer]
-                # - Stress (Taub) (streamwise direction)
-                Taub_uns = fluidfoam.readtensor(self.directory , t, "Taub", verbose=True, precision=13)[0]
-                ustar_simu[:,:,k] = np.sqrt(np.abs(Taub_uns[self.pointer])/self.rho)
-
                 # - Time
                 self.time[k] = float(t)
 
+                #Read 'unstructured' data from OF and 'order' it 
+                
+                
+                # - Volume fraction of particles
+                alphauns = fluidfoam.readscalar(self.directory , t, "alpha.a", verbose=True, precision=13)
+                alpha[:, :, k] = alphauns[self.pointer]
+               
+               
+                # - Velocity of particles (streamwise direction)
+                U_auns = fluidfoam.readvector(self.directory , t, "U.a", verbose=True, precision=13)
+                U_a[:, :, k] = U_auns[0][self.pointer]
+                
+                
+                # - Stress (Taub) (streamwise direction)
+                Taub_uns = fluidfoam.readtensor(self.directory , t, "Taub", verbose=True, precision=13)[0]
+                Taua_uns = fluidfoam.readtensor(self.directory , t, "Taua", verbose=True, precision=13)[0]
+                ustar_simu[:,:,k] = np.sqrt(np.abs(Taub_uns[self.pointer] + Taua_uns[self.pointer])/self.rho)
+                
 
+                # - SGS TKE (averaged in time)
+                if os.path.exists(self.directory + t +'/k.bMean') : 
+                    k_SGS = fluidfoam.readscalar(self.directory , t, "k.bMean", verbose=True, precision=13)
+                else : 
+                    k_SGS = np.zeros(len(alphauns))
+
+                # - Resolved TKE (averaged in time)
+                if os.path.exists(self.directory + t +'/U.bMean') : 
+                    U_bbar = fluidfoam.readvector(self.directory , t, "U.bMean", verbose=True, precision=13)
+                    UUbar = fluidfoam.readscalar(self.directory , t, "UUMean", verbose=True, precision=13)
+                    VVbar = fluidfoam.readscalar(self.directory , t, "VVMean", verbose=True, precision=13)
+                    WWbar = fluidfoam.readscalar(self.directory , t, "WWMean", verbose=True, precision=13)
+
+                else : 
+                    U_bbar = np.zeros((3,len(alphauns)))
+                    UUbar = np.zeros(len(alphauns))
+                    VVbar = np.zeros(len(alphauns))
+                    WWbar = np.zeros(len(alphauns))
+
+
+                k_resol = (1/2.) * (UUbar - U_bbar[0] * U_bbar[0]
+                                  + VVbar - U_bbar[1] * U_bbar[1]
+                                  + WWbar - U_bbar[2] * U_bbar[2]
+                                   )
+
+                # - Total TKE
+                k_tot = k_resol + k_SGS
+
+
+                # - Dimensionless TKE
+                kt_star_uns = k_tot / ((self.rhos / self.rho) * self.g * self.ds)
+                kt_star[:,:,k] = kt_star_uns[self.pointer]
+                
+            #Compute and get the attributes
             for i in range(self.n2d):
                 for t in range(self.Nt):
                     if np.isnan(alpha[i,:, t]).any():
@@ -918,11 +973,11 @@ class sedFoamPostPro(object):
                         ## -- ##
                         bedcondi = np.min(np.where(alpha[i, :, t] <= self.asint)[0])
                         self.zbed[i, t] = self.Zb[i,bedcondi]
+                        
                         ## -- ##
-                        bedloadcondi = np.max(np.where(
-                                               np.logical_and (alpha[i, :, t] <= self.asint, alpha[i, :, t] >= self.asusp)
-                                                )[0])
+                        bedloadcondi = np.min(np.where(alpha[i, :, t] <= self.asusp)[0])
                         self.zbedload[i,t] = self.Zb[i,bedloadcondi]
+
                         ## -- ##
                         self.phis_bedload[i,t] = (np.sum(self.V[i, :] * alpha[i, :, t],
                                                         where=np.logical_and(self.Zb[i, :] <= self.zbedload[i,t],
@@ -930,6 +985,8 @@ class sedFoamPostPro(object):
                                                         / np.sum(self.V[i, :],
                                                         where=np.logical_and(self.Zb[i, :] <= self.zbedload[i,t],
                                                                         self.Zb[i, :] >= self.zbed[i,t])))
+
+
                         ## -- ##
                         self.phis_susp[i,t] = (np.sum(self.V[i, :] * alpha[i, :, t],
                                                         where=self.Zb[i, :] > self.zbedload[i,t])
@@ -937,13 +994,43 @@ class sedFoamPostPro(object):
                                                         where=self.Zb[i, :] > self.zbedload[i,t])
                                                 )
                         ## -- ##
+                        #Velocity of a particle in a fluid at rest
+                        s = self.rhos / self.rho
+                        omega_0 = (np.sqrt((2/3) + (36 * self.nu ** 2)/((s-1) * self.g * self.ds**3)) - np.sqrt((36*self.nu**2)/((s-1) * self.g * self.ds**3))) * np.sqrt((s-1) * self.g* self.ds)
                         self.transport_rate[i,t] = (np.sum(alpha[i,:,t] * U_a[i,:,t] * self.dz_slice[:],
                                                 where = np.logical_and(self.Zb[i, :] > self.zbed[i,t],self.Zb[i,:] < self.zbedload[i,t])
-                                                ))
+                                                )) / (self.rhos * omega_0 * self.ds)
+
+
+
                         ## -- ##
-                        self.ustar_simu[i,t] = ustar_simu[i,bedcondi,t]
-     
-                                      
+                        self.ustar_simu[i,t] = ustar_simu[i,bedloadcondi,t]
+
+                        ## -- ##  
+                        self.kt_star[i,t] = (np.sum(kt_star[i,:,t] * self.dz_slice[:],
+                                                where = self.Zb[i, :] > self.zbed[i,t]
+                                                )) / (np.sum(self.dz_slice[:],
+                                                where = self.Zb[i, :] > self.zbed[i,t]
+                                                ))
+                        #Yang et Nepf law
+                        if self.kt_star[i,t] == 0 : 
+                            self.transport_rate_Yang_et_Nepf[i,t] = 0
+
+                        elif self.kt_star[i,t] < 0.95  : 
+                            self.transport_rate_Yang_et_Nepf[i,t] = 2.15 * np.exp(-2.06 /self.kt_star[i,t] )
+                        
+                        elif np.logical_and(self.kt_star[i,t] >= 0.95,self.kt_star[i,t] < 2.74 ) : 
+                            self.transport_rate_Yang_et_Nepf[i,t] = 0.27 * (self.kt_star[i,t])**3
+                        
+                        else : 
+                            self.transport_rate_Yang_et_Nepf[i,t] = np.nan 
+
+
+                        ## -- ##
+                        self.error_transport[i,t] = (np.abs(self.transport_rate[i,t] - self.transport_rate_Yang_et_Nepf[i,t]) 
+                            / self.transport_rate_Yang_et_Nepf[i,t]) * 100
+
+                      
                             
             hf = h5py.File(self.directory + self.FolderSaveFiles+'/alphainterface.h5', 'w')
             hf.create_dataset('zbed',data=self.zbed)
@@ -952,6 +1039,9 @@ class sedFoamPostPro(object):
             hf.create_dataset('phis_susp',data=self.phis_susp)
             hf.create_dataset('transport_rate',data=self.transport_rate)
             hf.create_dataset('ustar_simu',data=self.ustar_simu)
+            hf.create_dataset('kt_star',data=self.kt_star)
+            hf.create_dataset('transport_rate_Yang_et_Nepf',data=self.transport_rate_Yang_et_Nepf)
+            hf.create_dataset('error_transport',data=self.error_transport)
             hf.close()
         else :
             # If '/alphainterface.h5' exists --> read it
@@ -966,5 +1056,8 @@ class sedFoamPostPro(object):
                 self.phis_susp = np.array(hf.get('phis_susp'))
                 self.transport_rate = np.array(hf.get('transport_rate'))
                 self.ustar_simu = np.array(hf.get('ustar_simu'))
+                self.kt_star = np.array(hf.get('kt_star'))
+                self.transport_rate_Yang_et_Nepf = np.array(hf.get('transport_rate_Yang_et_Nepf'))
+                self.error_transport = np.array(hf.get('error_transport'))
 
             #hf.close()

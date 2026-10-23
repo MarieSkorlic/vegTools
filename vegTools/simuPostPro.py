@@ -103,11 +103,10 @@ class simuPostPro(object):
                 self.compute_simulations_data()
                 #Compute profiles
                 self.compute_profiles()
-                #self.compute_boundary_data(boundary)
                 self.compute_profiles_stresses()
                 self.compute_profiles_TKE()
                 self.compute_profiles_DKE()
-                # #Compute macroscopic quantities
+                #Compute macroscopic quantities
                 self.compute_macroscopic_quantities()
                 #Write and readNetCDF for postProcessed Data
                 self.writeNetCDFPostPro(boundary = boundary)
@@ -118,11 +117,10 @@ class simuPostPro(object):
                 self.compute_simulations_data()
                 #Compute profiles
                 self.compute_profiles()
-                #self.compute_boundary_data(boundary)
                 self.compute_profiles_stresses()
                 self.compute_profiles_TKE()
                 self.compute_profiles_DKE()
-                # #Compute macroscopic quantities
+                #Compute macroscopic quantities
                 self.compute_macroscopic_quantities()
                 #Write and readNetCDF for postProcessed Data
                 self.writeNetCDFPostPro(boundary = boundary)
@@ -154,9 +152,14 @@ class simuPostPro(object):
         PATH_description = str(Path(self.directory).parent)
         case = os.path.basename(self.simu)
         #Read csv Description.ods to extract 'phi'
-        data = read_description(PATH_description,case)
-        self.phif,self.phi, self.Rep = 1 - data['phi'], data['phi'] , data['Rep']
-        self.nu = data['nu']
+        if os.path.exists(PATH_description + case + 'Description.ods') : 
+            #If 'Description.ods' in the folder 
+            data = read_description(PATH_description,case)
+            self.phif,self.phi, self.Rep = 1 - data['phi'], data['phi'] , data['Rep']
+            self.nu = data['nu']
+        else : 
+            #If 'Description.ods' in the folder --> set quantities to zero
+            self.phif, self.phi, self.Rep, self.nu = np.nan, np.nan, np.nan, np.nan, 
 
     def compute_profiles(self) :
         """
@@ -166,7 +169,7 @@ class simuPostPro(object):
         self.profiles = {}
         
         # in sedFoam velocity is U_b and U_a, in pimpleFoam velocity is U
-        if hasattr(self, 'U_bbar0'):
+        if hasattr(self, 'U_b0'):
             s = ['_b', '_a']
         else:
             s = ['']
@@ -194,14 +197,22 @@ class simuPostPro(object):
         
         #Compute TKE_profile (mandatory because not in self.variables)
         #in sedFoam velocity is U_b and in pimpleFoam velocity is U
-        if hasattr(self, 'U_bbar0'):
+        if hasattr(self, 'U_b0'):
             s = '_b'
         else:
             s = ''
-        #Choose name 'UbarX' or 'U_bbarX'
-        Ubar0 = getattr(self, f'U{s}bar0')
-        Ubar1 = getattr(self, f'U{s}bar1')
-        Ubar2 = getattr(self, f'U{s}bar2')
+        #Are time averaged fields computed?
+        if hasattr(self,f'U{s}bar0') :
+            #If time average is calculated
+            #Choose name 'UbarX' or 'U_bbarX'
+            Ubar0 = getattr(self, f'U{s}bar0')
+            Ubar1 = getattr(self, f'U{s}bar1')
+            Ubar2 = getattr(self, f'U{s}bar2')
+        else:
+            #If time averaged is not calculated 
+            Ubar0 = np.zeros(len(self.z)) #Set to zero
+            Ubar1 = np.zeros(len(self.z)) #Set to zero
+            Ubar2 = np.zeros(len(self.z)) #Set to zero
         # -- 
 
         var_to_compute_TKE = ['UUbar','VVbar','WWbar', f'U{s}bar0',f'U{s}bar1',f'U{s}bar2'  ]
@@ -238,11 +249,16 @@ class simuPostPro(object):
         self.profiles['k_tot'] = k_tot
 
         # DKE
-        DKE = (0.5) * (
-                get_profiles([Ubar0 * Ubar0],self.z,self.V)[0] - get_profiles([Ubar0],self.z,self.V)[0] * get_profiles([Ubar0],self.z,self.V)[0]
-            + get_profiles([Ubar1 * Ubar1],self.z,self.V)[0] - get_profiles([Ubar1],self.z,self.V)[0] * get_profiles([Ubar1],self.z,self.V)[0]
-            + get_profiles([Ubar2 * Ubar2],self.z,self.V)[0] - get_profiles([Ubar2],self.z,self.V)[0] * get_profiles([Ubar2],self.z,self.V)[0]
-        )
+        var_to_compute_DKE = [f'U{s}bar0',f'U{s}bar1',f'U{s}bar2'  ]
+        if any(v not in self.variables for v in var_to_compute_DKE):
+            #If a variable is missing for computing the TKE : set DKE to zero
+            DKE = np.zeros(len(np.unique(np.round(self.z , 6)))) #Set to zero
+        else : 
+            DKE = (0.5) * (
+                    get_profiles([Ubar0 * Ubar0],self.z,self.V)[0] - get_profiles([Ubar0],self.z,self.V)[0] * get_profiles([Ubar0],self.z,self.V)[0]
+                + get_profiles([Ubar1 * Ubar1],self.z,self.V)[0] - get_profiles([Ubar1],self.z,self.V)[0] * get_profiles([Ubar1],self.z,self.V)[0]
+                + get_profiles([Ubar2 * Ubar2],self.z,self.V)[0] - get_profiles([Ubar2],self.z,self.V)[0] * get_profiles([Ubar2],self.z,self.V)[0]
+            )
 
         self.profiles['DKE'] = DKE
 
@@ -272,14 +288,22 @@ class simuPostPro(object):
 
     def compute_profiles_stresses(self , rho = 1000) :
         #in sedFoam velocity is U_b and in pimpleFoam velocity is U
-        if hasattr(self, 'U_bbar0'):
+        if hasattr(self, 'U_b0'):
             s = '_b'
         else:
             s = ''
-        #Choose name 'UbarX' or 'U_bbarX'
-        Ubar0 = getattr(self, f'U{s}bar0')
-        Ubar1 = getattr(self, f'U{s}bar1')
-        Ubar2 = getattr(self, f'U{s}bar2')
+        #Are time averaged fields computed?
+        if hasattr(self,f'U{s}bar0') :
+            #If time average is calculated
+            #Choose name 'UbarX' or 'U_bbarX'
+            Ubar0 = getattr(self, f'U{s}bar0')
+            Ubar1 = getattr(self, f'U{s}bar1')
+            Ubar2 = getattr(self, f'U{s}bar2')
+        else:
+            #If time averaged is not calculated 
+            Ubar0 = np.zeros(len(self.z)) #Set to zero
+            Ubar1 = np.zeros(len(self.z)) #Set to zero
+            Ubar2 = np.zeros(len(self.z)) #Set to zero
         # -- 
 
         # ---- Viscous Stress [Pa]
@@ -321,14 +345,22 @@ class simuPostPro(object):
 
     def compute_profiles_TKE(self , rho = 1000) :
         #in sedFoam velocity is U_b and in pimpleFoam velocity is U
-        if hasattr(self, 'U_bbar0'):
+        if hasattr(self, 'U_b0'):
             s = '_b'
         else:
             s = ''
-        #Choose name 'UbarX' or 'U_bbarX'
-        Ubar0 = getattr(self, f'U{s}bar0')
-        Ubar1 = getattr(self, f'U{s}bar1')
-        Ubar2 = getattr(self, f'U{s}bar2')
+        #Are time averaged fields computed?
+        if hasattr(self,f'U{s}bar0') :
+            #If time average is calculated
+            #Choose name 'UbarX' or 'U_bbarX'
+            Ubar0 = getattr(self, f'U{s}bar0')
+            Ubar1 = getattr(self, f'U{s}bar1')
+            Ubar2 = getattr(self, f'U{s}bar2')
+        else:
+            #If time averaged is not calculated 
+            Ubar0 = np.zeros(len(self.z)) #Set to zero
+            Ubar1 = np.zeros(len(self.z)) #Set to zero
+            Ubar2 = np.zeros(len(self.z)) #Set to zero
         # -- 
 
 
@@ -475,14 +507,22 @@ class simuPostPro(object):
     def compute_profiles_DKE(self , rho = 1000) :
         
         #in sedFoam velocity is U_b and in pimpleFoam velocity is U
-        if hasattr(self, 'U_bbar0'):
+        if hasattr(self, 'U_b0'):
             s = '_b'
         else:
             s = ''
-        #Choose name 'UbarX' or 'U_bbarX'
-        Ubar0 = getattr(self, f'U{s}bar0')
-        Ubar1 = getattr(self, f'U{s}bar1')
-        Ubar2 = getattr(self, f'U{s}bar2')
+        #Are time averaged fields computed?
+        if hasattr(self,f'U{s}bar0') :
+            #If time average is calculated
+            #Choose name 'UbarX' or 'U_bbarX'
+            Ubar0 = getattr(self, f'U{s}bar0')
+            Ubar1 = getattr(self, f'U{s}bar1')
+            Ubar2 = getattr(self, f'U{s}bar2')
+        else:
+            #If time averaged is not calculated 
+            Ubar0 = np.zeros(len(self.z)) #Set to zero
+            Ubar1 = np.zeros(len(self.z)) #Set to zero
+            Ubar2 = np.zeros(len(self.z)) #Set to zero
         # -- 
         if hasattr(self,'UWbar') :
             # If UWbar not computed, do not compute terms for 
@@ -583,33 +623,44 @@ class simuPostPro(object):
 
     def compute_macroscopic_quantities(self, D = 0.01) :
         #in sedFoam velocity is U_b and in pimpleFoam velocity is U
-        if hasattr(self, 'U_bbar0'):
+        if hasattr(self, 'U_b0'):
             s = '_b'
         else:
             s = ''
-        #Choose name 'UbarX' or 'U_bbarX'
-        Ubar0 = getattr(self, f'U{s}bar0')
-        Ubar1 = getattr(self, f'U{s}bar1')
-        Ubar2 = getattr(self, f'U{s}bar2')
-
         #Choose name 'UX' or 'U_bX'
         U0 = getattr(self, f'U{s}0')
         U1 = getattr(self, f'U{s}1')
         U2 = getattr(self, f'U{s}2')
+
+        #Are time averaged fields computed?
+        if hasattr(self,f'U{s}bar0') :
+            #If time average is calculated
+            #Choose name 'UbarX' or 'U_bbarX'
+            Ubar0 = getattr(self, f'U{s}bar0')
+            Ubar1 = getattr(self, f'U{s}bar1')
+            Ubar2 = getattr(self, f'U{s}bar2')
+        else:
+            #If time averaged is not calculated 
+            Ubar0 = np.zeros(len(self.z)) #Set to zero
+            Ubar1 = np.zeros(len(self.z)) #Set to zero
+            Ubar2 = np.zeros(len(self.z)) #Set to zero
         # -- 
 
         unique_z = np.unique(np.round(self.z , 6)) 
+
+        #Up 
+        self.Up = np.sum(U0 * self.V) / np.sum(self.V)
+
         #TKE
         if hasattr(self, 'turbulenceProperties_kbar') :
-            #If SGS TKe computed 
-
+            #If SGS TKE computed 
             TKE_per_cell = ((1./2.) * ((
                                         (U0 - Ubar0)**2 + 
                                         (U1 - Ubar1)**2 + 
                                         (U2 - Ubar2)**2 )) 
                                         + self.turbulenceProperties_kbar)
         else : 
-            # If SGS TKe not computed
+            # If SGS TKE not computed
             TKE_per_cell = (1./2.) * (
                                         (U0 - Ubar0)**2 + 
                                         (U1 - Ubar1)**2 + 
@@ -629,8 +680,8 @@ class simuPostPro(object):
 
 
         #u*
-        if hasattr(self,'wallShearStress_bottom0') : 
-            #If 'wallShearStress_bottom0' computed
+        if hasattr(self,'wallShearStressbar_bottom0') :  
+            #If 'wallShearStressbar_bottom0' computed 
             dz_bottom = get_dz_slice(self.z, self.V)[0]  #dz of the first cell 
             z_min = np.min(np.unique(self.z))
             dz_bottom = 2 * z_min 
@@ -639,14 +690,15 @@ class simuPostPro(object):
             dS_bottom = V_bottom / dz_bottom  #Surface of each cell at the bottom 
             S0 = np.sum(dS_bottom) #Surace of the bottom patch 
             #u*(simulation)
-            self.ustar_simu = np.sum(np.sqrt(np.abs(self.wallShearStress_bottom0)) * dS_bottom)/S0
+            tau_moy = np.sum(self.wallShearStressbar_bottom0 * dS_bottom) / S0 
+            self.ustar_simu = np.sqrt(np.abs(tau_moy)) 
 
             # Compute quantiles u* plot 
-            self.q25u_star = np.quantile(np.sqrt(np.abs(self.wallShearStress_bottom0)), 0.25, 
+            self.q25u_star = np.quantile(np.sqrt(np.abs(self.wallShearStressbar_bottom0)), 0.25, 
                                     method = 'inverted_cdf',
                                     weights = dS_bottom)
 
-            self.q75u_star = np.quantile(np.sqrt(np.abs(self.wallShearStress_bottom0)), 0.75, 
+            self.q75u_star = np.quantile(np.sqrt(np.abs(self.wallShearStressbar_bottom0)), 0.75, 
                                     method = 'inverted_cdf',
                                     weights = dS_bottom)
 
@@ -679,6 +731,7 @@ class simuPostPro(object):
             # --- Macroscopic quantities --- # 
             for scalar_name in ['ustar_simu', 
                                 'k_brack',
+                                'Up',
                                 'q25TKE','q75TKE',
                                 'q75u_star', 'q25u_star',
                                 'phif', 'Rep','phi','nu'

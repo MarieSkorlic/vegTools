@@ -152,7 +152,7 @@ class simuPostPro(object):
         PATH_description = str(Path(self.directory).parent)
         case = os.path.basename(self.simu)
         #Read csv Description.ods to extract 'phi'
-        if os.path.exists(PATH_description + case + 'Description.ods') : 
+        if os.path.exists(PATH_description + '/Description.ods') : 
             #If 'Description.ods' in the folder 
             data = read_description(PATH_description,case)
             self.phif,self.phi, self.Rep = 1 - data['phi'], data['phi'] , data['Rep']
@@ -651,6 +651,9 @@ class simuPostPro(object):
         #Up 
         self.Up = np.sum(U0 * self.V) / np.sum(self.V)
 
+        #W
+        self.W = D * np.sqrt(np.pi/(2*self.phi))
+
         #TKE
         if hasattr(self, 'turbulenceProperties_kbar') :
             #If SGS TKE computed 
@@ -731,7 +734,7 @@ class simuPostPro(object):
             # --- Macroscopic quantities --- # 
             for scalar_name in ['ustar_simu', 
                                 'k_brack',
-                                'Up',
+                                'Up','W',
                                 'q25TKE','q75TKE',
                                 'q75u_star', 'q25u_star',
                                 'phif', 'Rep','phi','nu'

@@ -330,365 +330,6 @@ def uns2cartvec(array, nx, ny, nz, indcart, indorig):
     return varcart
 
 
-
-
-
-class ThreedimSqrsimu(object):
-    def __init__(self, basepath, case, g0X, g2X, N0X, N1X, N2X, g0Y, g2Y, N0Y, N1Y, N2Y, gZ, gZ1, nzb, nz1, read_point_nc, save_point_nc, read_mesh, read_result, asint):
-        self.basepath = basepath
-        self.case = case
-        self.sol = self.basepath + self.case + "/"
-        self.solsav = self.basepath + self.case + "/constant"
-        self.asint = asint      # Solid volume fraction criteria
-        self.D = 0.1        
-        self.xmin = -0.2        # upstream limit of the control volume
-        self.xmax = -0.05       # downstream limit of the control volume
-        self.ymin = -0.05       # right limit of the control volume
-        self.ymax = 0.05        # left limit of the control volume
-        self.read_point_nc = read_point_nc
-        self.save_point_nc = save_point_nc
-        
-        self.createmesh(g0X, g2X, N0X, N1X, N2X, g0Y, g2Y, N0Y, N1Y, N2Y, gZ, gZ1, nzb, nz1, read_mesh, read_result)
-        
-    def createmesh(self, g0X, g2X, N0X, N1X, N2X, g0Y, g2Y, N0Y, N1Y, N2Y, gZ, gZ1, nzb, nz1, read_mesh, read_result):
-        if not read_mesh:
-            Xb, Yb, Zb = fluidfoam.readmesh(self.sol, precision = 13)
-            hf = h5py.File(self.solsav+'/read_mesh.h5', 'w')
-            hf.create_dataset('Xb',data=Xb)
-            hf.create_dataset('Yb',data=Yb)
-            hf.create_dataset('Zb',data=Zb)
-            hf.close()
-        else :
-            hf = h5py.File(self.solsav+'/read_mesh.h5', 'r')
-            Xb = np.array(hf.get('Xb'))
-            Yb = np.array(hf.get('Yb'))
-            Zb = np.array(hf.get('Zb'))
-            
-        ncell = np.size(Xb)
-        if not self.read_point_nc:
-            n2d, nz, pbed, pointer = create_point_2Dcyl(Xb, Yb, Zb)
-            if self.save_point_nc:
-                save_point(self.solsav, n2d, nz, pbed, Xb, Yb, Zb, pointer)
-        else:
-            n2d, nz, pbed, pointer = read_point(self.solsav)
-
-        Xb = Xb[pbed]
-        Yb = Yb[pbed]
-        Zb = Zb[pointer][0,:]
-        nx = np.unique(np.round(Xb,6)).shape[0]
-        ny = np.unique(np.round(Yb,6)).shape[0]
-        nz = np.unique(np.round(Zb,6)).shape[0]
-        nvoid = nx*ny*nz - ncell #number of 'void' cells
-        indcart = np.zeros((nx,ny))
-        xcart = np.unique(np.round(Xb,6))
-        ycart = np.unique(np.round(Yb,6))
-        indorig = range(n2d)
-
-        i=-1
-        j=-1
-        for xi in tqdm(xcart):
-            j=-1
-            i=i+1
-            for yi in ycart:
-                j=j+1
-                if np.logical_and(np.abs(xi) <= 0.05, np.abs(yi) <= 0.05):
-                    indcart[i,j] = -1
-                else:
-                    indcart[i,j]=int(np.argwhere(np.logical_and(np.round(Xb,6)==xi,np.round(Yb,6)==yi))[0][0])
-        indcart=indcart.astype(int)
-        
-        imin = np.where(xcart >= self.xmin)[0][0]        # upstream limit of the control volume
-        imax = np.where(xcart <= self.xmax)[-1][-1]      # downstream limit of the control volume
-
-        jmin = np.where(ycart >= self.ymin)[0][0]        # right limit of the control volume
-        jmax = np.where(ycart <= self.ymax)[-1][-1]      # left limit of the control volume
-        
-        #
-        # Construct longitudinal mesh
-        #
-        
-        #Length
-        L0X = 0.35  # Upstream
-        L1X = 0.1   # Cylinder
-        L2X = 0.75  # Downstream
-
-        dx2, dx2N = fluidfoam.meshdesign.getdzs(L2X, g2X, N2X)
-        x2i, dx2, g2X = fluidfoam.meshdesign.getgz(L2X, dx2, N2X)
-        dx1 = np.ones(N1X)*L1X/N1X
-        x1i = np.linspace(-0.05,0.05,N1X+1)
-        dx0, dx0N = fluidfoam.meshdesign.getdzs(L0X, g0X, N0X)
-        x0i, dx0, g0X = fluidfoam.meshdesign.getgz(L0X, dx0, N0X)
-
-        deltaX = np.concatenate((dx0, dx1, dx2))
-        xp = np.concatenate((x0i-0.4, x1i[1:], x2i[1:]+0.05))
-
-        #
-        # Construct transversal mesh
-        #
-        
-        # Length
-        L0Y = 0.35  # Right
-        L1Y = 0.1   # Cylinder
-        L2Y = 0.35  # Left
-
-        dy2, dy2N = fluidfoam.meshdesign.getdzs(L2Y, g2Y, N2Y)
-        y2i, dy2, g2Y = fluidfoam.meshdesign.getgz(L2Y, dy2, N2Y)
-        dy1 = np.ones(N1Y)*L1Y/N1Y
-        y1i = np.linspace(-0.05,0.05,N1Y+1)
-        dy0, dy0N = fluidfoam.meshdesign.getdzs(L0Y, g0Y, N0Y)
-        y0i, dy0, g0Y = fluidfoam.meshdesign.getgz(L0Y, dy0, N0Y)
-
-        deltaY = np.concatenate((dy0, dy1, dy2))
-        yp = np.concatenate((y0i-0.4, y1i[1:], y2i[1:]+0.05))
-
-        #
-        # Construct vertical mesh
-        #
-
-        # Length
-        Lzb = 0.2   # Lower part (water)
-        Lz1 = 0.05  # Part (sediment)
-
-        dzb, dzbN = fluidfoam.meshdesign.getdzs(Lzb, gZ, nzb)
-        zbi, dzb, gZ = fluidfoam.meshdesign.getgz(Lzb, dzb, nzb)
-        dz1, dz1N = fluidfoam.meshdesign.getdzs(Lz1, gZ1, nz1)
-        z1i, dz1, gZ1 = fluidfoam.meshdesign.getgz(Lz1, dz1, nz1)
-
-        deltaZ = np.concatenate((dz1, dzb))
-        zp= np.concatenate((z1i-Lz1, zbi[1:]))
-        
-        self.Xb = Xb
-        self.Yb = Yb
-        self.Zb = Zb
-        self.imin = imin
-        self.imax = imax
-        self.jmin = jmin
-        self.jmax = jmax
-        self.xcart = xcart
-        self.ycart = ycart
-        self.ncell = ncell
-        self.n2d = n2d
-        self.nx = nx
-        self.ny = ny
-        self.nz = nz
-        self.pbed = pbed
-        self.pointer = pointer
-        self.deltaX = deltaX
-        self.deltaY = deltaY
-        self.indorig = indorig
-        self.indcart = indcart
-        self.deltaZ = deltaZ
-        self.zp = zp
-        
-        self.createtime(read_result)
-        
-    def createtime(self, read_result):
-        try:
-            proc = subprocess.Popen(["foamListTimes", "-case", self.sol], stdout=subprocess.PIPE)
-        except FileNotFoundError:
-            print("foamListTimes : command not found")
-            print("Do you have load OpenFoam environement?")
-            sys.exit(0)
-        output = proc.stdout.read()
-        tread = output.decode().rstrip().split("\n")
-        if len(tread) != 1 :
-            tread= tread[:80]
-            dt = float(tread[1])-float(tread[0])
-            Nt = len(tread)
-        else :
-            tread = np.arange(0.25,20.25,0.25)
-            tread = np.array(tread).astype(str)
-            dt = 0.25
-            Nt = 80
-        k=-1
-        for s in tread:
-            k=k+1
-            s=s.replace(".0","")
-            tread[k]=s
-            
-        time = np.zeros(Nt)
-        
-        self.time = time
-        self.dt = dt
-        self.Nt = Nt
-        self.tread = tread
-        
-        self.postProcess(read_result)
-          
-    def postProcess(self, read_result):
-        k = -1
-        if not read_result:
-            dVuns = np.zeros(self.ncell)
-            dV = np.zeros((self.nx, self.ny, self.nz))
-            print(np.shape(self.xcart), np.shape(self.ycart), np.shape(dV))
-            alphauns = np.zeros((self.ncell, self.Nt))
-            alpha = np.zeros((self.nx, self.ny, self.nz, self.Nt))
-            aUauns = np.zeros((3, self.ncell, self.Nt))
-            aUa = np.zeros((3, self.nx, self.ny, self.nz, self.Nt))
-
-            zbed, dzbed_sur_dt, dVolPhi_sur_dt, VoldPhi_sur_dt = np.zeros((4, self.nx, self.ny, self.Nt))
-            phi_dzbed_sur_dt, intdVolPhi_sur_dt, intVolPhi = np.zeros((3, self.Nt))
-            intS_PindS, intS2_PindS, intS3_PindS, intSlat_PindS, intSlatin_PindS, intSlatleft_PindS, intSlatright_PindS, intSlatout_PindS, intStop_PindS = np.zeros((9, self.Nt))
-
-            dVuns[:] = fluidfoam.readscalar(self.sol, "constant", "V", verbose=False, precision=13)
-            varorig = dVuns[:]
-            varorig = varorig[self.pointer]
-            dV[:,:,:] = uns2cart(varorig, self.nx, self.ny, self.nz, self.indcart, self.indorig)
-            print(np.sum(varorig), np.nansum(dV))
-            
-            for t in tqdm(self.tread):
-                print("Reading time: %s s" % t)
-                k = k + 1
-                alphauns[:, k] = fluidfoam.readscalar(self.sol, t, "alpha.a", verbose=False, precision=13)
-                aUauns[:,:,k] = fluidfoam.readvector(self.sol, t, "alphaUa", verbose=False, precision=13)
-                self.time[k] = float(t)
-                varorig = alphauns[:,k]
-                varorig = varorig[self.pointer]
-                alpha[:,:,:,k] = uns2cart(varorig, self.nx, self.ny, self.nz, self.indcart, self.indorig)
-                varorig = aUauns[:,:,k]
-                varorig = varorig[:,self.pointer]
-                print(np.shape(varorig))
-                aUa[:,:,:,:,k] = uns2cartvec(varorig, self.nx, self.ny, self.nz, self.indcart, self.indorig)
-            
-            for i in range(self.imin,self.imax+1):
-                for j in range(self.jmin,self.jmax+1):
-                    for t in range(self.Nt):
-                        if np.isnan(alpha[i,j,:,t]).any():
-                            pass
-                        else:
-                            bedcondi = np.where(alpha[i,j,:,t] <= self.asint)
-                            zbed[i, j, t] = self.zp[bedcondi[0][0]]
-                            intVolPhi[t] = intVolPhi[t] + np.nansum(alpha[i,j,bedcondi,t]*dV[i,j,bedcondi])
-                    dzbed_sur_dt[i, j, :] = ddt('eulerFor', zbed[i, j, :], self.dt)
-            
-            intdVolPhi_sur_dt = ddt('eulerFor', intVolPhi, self.dt)
-
-            for i in range(self.imin,self.imax+1):
-                for j in range(self.jmin,self.jmax+1):
-                    for t in range(self.Nt):
-                        if np.isnan(alpha[i,j,:,t]).any():
-                            pass
-                        else:
-                            bedcondi = np.where(alpha[i,j,:,t] <= self.asint)
-                            bedcondi1 = np.where(alpha[i+1,j,:,t] <= self.asint)
-                            if bedcondi[0][0] == 0 :
-                                phi_dzbed_sur_dt[t] = phi_dzbed_sur_dt[t] + alpha[i, j, bedcondi[0][0], t]*dzbed_sur_dt[i, j, t]*self.deltaY[j]*self.deltaX[i]
-                            else:
-                                phi_dzbed_sur_dt[t] = phi_dzbed_sur_dt[t] + (alpha[i, j, bedcondi[0][0], t]*self.deltaZ[bedcondi[0][0]-1]+alpha[i, j, bedcondi[0][0]-1, t]*self.deltaZ[bedcondi[0][0]])/(self.deltaZ[bedcondi[0][0]]+self.deltaZ[bedcondi[0][0]-1])*dzbed_sur_dt[i, j, t]*self.deltaY[j]*self.deltaX[i]
-                                intS_PindS[t] = intS_PindS[t] - (aUa[2, i, j, bedcondi[0][0], t]*self.deltaZ[bedcondi[0][0]-1]+aUa[2, i, j, bedcondi[0][0]-1, t]*self.deltaZ[bedcondi[0][0]])/(self.deltaZ[bedcondi[0][0]]+self.deltaZ[bedcondi[0][0]-1])*self.deltaY[j]*self.deltaX[i]
-                            if i!=self.imax:
-                                dz = (zbed[i+1, j, t] - zbed[i, j, t])
-                                match dz:
-                                    case dz if dz > 0:
-                                        S2 = np.where(np.logical_and(alpha[i,j,:,t] <= self.asint, alpha[i+1,j,:,t] > self.asint))[0]
-                                        intS2_PindS[t] = intS2_PindS[t] + np.nansum((aUa[0, i, j, S2, t]*self.deltaX[i+1]+aUa[0, i+1, j, S2, t]*self.deltaX[i])/(self.deltaX[i]+self.deltaX[i+1])*self.deltaY[j]*self.deltaZ[S2])
-                                    case dz if dz < 0:
-                                        S2 = np.where(np.logical_and(alpha[i,j,:,t] > self.asint, alpha[i+1,j,:,t] <= self.asint))[0]
-                                        intS2_PindS[t] = intS2_PindS[t] - np.nansum((aUa[0, i, j, S2, t]*self.deltaX[i+1]+aUa[0, i+1, j, S2, t]*self.deltaX[i])/(self.deltaX[i]+self.deltaX[i+1])*self.deltaY[j]*self.deltaZ[S2])
-                        intStop_PindS[t] = intStop_PindS[t] + aUa[2, i, j, -1, t]*self.deltaY[j]*self.deltaX[i]
-
-            for i in range(self.imin,self.imax+1):
-                for j in range(self.jmin,self.jmax+1):
-                    for t in range(self.Nt):
-                        if np.isnan(alpha[i,j,:,t]).any():
-                            pass
-                        else:
-                            bedcondi = np.where(alpha[i,j,:,t] <= self.asint)
-                            bedcondi1 = np.where(alpha[i,j+1,:,t] <= self.asint)
-                            if j!=self.jmax:
-                                dz = (zbed[i, j+1, t] - zbed[i, j, t])
-                                match dz:
-                                    case dz if dz > 0:
-                                        S3 = np.where(np.logical_and(alpha[i,j,:,t] <= self.asint, alpha[i,j+1,:,t] > self.asint))[0]
-                                        intS3_PindS[t] = intS3_PindS[t] + np.nansum((aUa[1, i, j, S3, t]*self.deltaY[j+1]+aUa[1, i, j+1, S3, t]*self.deltaY[j])/(self.deltaY[j]+self.deltaY[j+1])*self.deltaX[i]*self.deltaZ[S3])
-                                    case dz if dz < 0:
-                                        S3 = np.where(np.logical_and(alpha[i,j,:,t] > self.asint, alpha[i,j+1,:,t] <= self.asint))[0]
-                                        intS3_PindS[t] = intS3_PindS[t] - np.nansum((aUa[1, i, j, S3, t]*self.deltaY[j+1]+aUa[1, i, j+1, S3, t]*self.deltaY[j])/(self.deltaY[j]+self.deltaY[j+1])*self.deltaX[i]*self.deltaZ[S3])
-                        
-            for j in range(self.jmin,self.jmax+1):
-                for t in range(self.Nt):
-                    if np.isnan(alpha[self.imin,j,:,t]).any():
-                        pass
-                    else:
-                        bedcondi = np.where(alpha[self.imin,j,:,t] <= self.asint)
-                        for k in range(bedcondi[0][0],self.nz):
-                            intSlatin_PindS[t] = intSlatin_PindS[t] - (aUa[0, self.imin, j, k, t]*self.deltaX[self.imin-1]+aUa[0, self.imin-1, j, k, t]*self.deltaX[self.imin])/(self.deltaX[self.imin]+self.deltaX[self.imin-1])*self.deltaY[j]*self.deltaZ[k]
-
-            for j in range(self.jmin,self.jmax+1):
-                for t in range(self.Nt):
-                    if np.isnan(alpha[self.imax,j,:,t]).any():
-                        pass
-                    else:
-                        bedcondi = np.where(alpha[self.imax,j,:,t] <= self.asint)
-                        for k in range(bedcondi[0][0],self.nz):
-                            intSlatout_PindS[t] = intSlatout_PindS[t] + (aUa[0, self.imax, j, k, t]*self.deltaX[self.imax+1] + aUa[0, self.imax+1, j, k, t]*self.deltaX[self.imax])/(self.deltaX[self.imax]+self.deltaX[self.imax+1])*self.deltaY[j]*self.deltaZ[k]
-
-            for i in range(self.imin,self.imax+1):
-                for t in range(self.Nt):
-                    if np.isnan(alpha[i,self.jmin,:,t]).any():
-                        pass
-                    else:
-                        bedcondi = np.where(alpha[i,self.jmin,:,t] <= self.asint)
-                        for k in range(bedcondi[0][0],self.nz):
-                            intSlatright_PindS[t] = intSlatright_PindS[t] - (aUa[1, i, self.jmin, k, t]*self.deltaY[self.jmin-1]+aUa[1, i, self.jmin-1, k, t]*self.deltaY[self.jmin])/(self.deltaY[self.jmin]+self.deltaY[self.jmin-1])*self.deltaX[i]*self.deltaZ[k]
-                        
-            for i in range(self.imin,self.imax+1):
-                for t in range(self.Nt):
-                    if np.isnan(alpha[i,self.jmax,:,t]).any():
-                        pass
-                    else:
-                        bedcondi = np.where(alpha[i,self.jmax,:,t] <= self.asint)
-                        for k in range(bedcondi[0][0],self.nz):
-                            intSlatleft_PindS[t] = intSlatleft_PindS[t] + (aUa[1, i, self.jmax, k, t]*self.deltaY[self.jmax+1]+aUa[1, i, self.jmax+1, k, t]*self.deltaY[self.jmax])/(self.deltaY[self.jmax]+self.deltaY[self.jmax+1])*self.deltaX[i]*self.deltaZ[k]
-
-            for t in range(self.Nt):
-                intSlat_PindS[t] = np.nansum([intSlatin_PindS[t],intSlatout_PindS[t],intSlatright_PindS[t],intSlatleft_PindS[t]])
-            
-            
-            hf = h5py.File(self.solsav+'/read_massBalance'+str(self.asint).replace('.','p')+'.h5', 'w')
-            hf.create_dataset('phi_dzbed_sur_dt',data=phi_dzbed_sur_dt)
-            hf.create_dataset('intdVolPhi_sur_dt',data=intdVolPhi_sur_dt)
-            hf.create_dataset('intS_PindS',data=intS_PindS)
-            hf.create_dataset('intS2_PindS',data=intS2_PindS)
-            hf.create_dataset('intS3_PindS',data=intS3_PindS)
-            hf.create_dataset('intStop_PindS',data=intStop_PindS)
-            hf.create_dataset('intSlat_PindS',data=intSlat_PindS)
-            hf.create_dataset('intSlatleft_PindS',data=intSlatleft_PindS)
-            hf.create_dataset('intSlatright_PindS',data=intSlatright_PindS)
-            hf.create_dataset('intSlatin_PindS',data=intSlatin_PindS)
-            hf.create_dataset('intSlatout_PindS',data=intSlatout_PindS)
-            hf.close()
-        else :
-            for t in tqdm(self.tread):
-                k = k + 1
-                self.time[k] = float(t)
-            with h5py.File(self.solsav+'/read_massBalance'+str(self.asint).replace('.','p')+'.h5', 'r') as hf:
-                intVoldPhi_sur_dt = np.array(hf.get('intVoldPhi_sur_dt'))
-                phi_dzbed_sur_dt = np.array(hf.get('phi_dzbed_sur_dt'))
-                intdVolPhi_sur_dt = np.array(hf.get('intdVolPhi_sur_dt'))
-                intS_PindS = np.array(hf.get('intS_PindS'))
-                intS2_PindS = np.array(hf.get('intS2_PindS'))
-                intS3_PindS = np.array(hf.get('intS3_PindS'))
-                intStop_PindS = np.array(hf.get('intStop_PindS'))
-                intSlat_PindS = np.array(hf.get('intSlat_PindS'))
-                intSlatleft_PindS = np.array(hf.get('intSlatleft_PindS'))
-                intSlatright_PindS = np.array(hf.get('intSlatright_PindS'))
-                intSlatin_PindS = np.array(hf.get('intSlatin_PindS'))
-                intSlatout_PindS = np.array(hf.get('intSlatout_PindS'))
-
-        # Forward [:-1] Backward [1:] for temporal derivative
-        self.phi_dzbed_sur_dt = phi_dzbed_sur_dt[:-1]           # term 1 : bed evolution
-        self.intdVolPhi_sur_dt = intdVolPhi_sur_dt[:-1]         # term 2 : storage evolution
-        self.intSlat_PindS = intSlat_PindS[:-1]                 # term 3 : lateral flux
-        self.intSlatleft_PindS = intSlatleft_PindS[:-1]         # term 3a : lateral flux -> left face
-        self.intSlatright_PindS = intSlatright_PindS[:-1]       # term 3b : lateral flux -> right face
-        self.intSlatin_PindS = intSlatin_PindS[:-1]             # term 3c : lateral flux -> upstream face
-        self.intSlatout_PindS = intSlatout_PindS[:-1]           # term 3d : lateral flux -> downstream face
-        self.intS_PindS = intS_PindS[:-1]                       # term 4a : bed flux -> vertical component
-        self.intS2_PindS = intS2_PindS[:-1]                     # term 4b : bed flux -> streamwise component
-        self.intS3_PindS = intS3_PindS[:-1]                     # term 4c : bed flux -> spanwise component
-        self.intStop_PindS = intStop_PindS[:-1]                 # term 5 : top flux
-
 #
 # extract the entire domain
 #
@@ -698,7 +339,7 @@ class sedFoamPostPro(object):
                  rho = 1000, rhos = 2650, 
                  ds = 260e-6, nu = 1.0e-6,  
                  delete_mesh = False,delete_PostProFiles = False, 
-                 FolderSaveFiles = 'constant', PostProFilesToDelete = ['alphainterface.h5']):
+                 FolderSaveFiles = 'constant', PostProFilesToDelete = ['sedFoamPostPro.h5']):
         
         # Physical constants (not a parameter of the function)
         self.g = 9.81 #Gravitational acceleration [m/s2]
@@ -756,8 +397,17 @@ class sedFoamPostPro(object):
         #Use createmesh function
         self.createmesh()
 
-        #Use postProcess function 
-        self.postProcess()
+        #Use postProcess function
+        if not os.path.exists(self.directory + self.FolderSaveFiles + '/sedFoamPostPro.h5') : 
+            #If sedFoamPostPro.h5 does not exist --> compute fields and write data
+            self.postProcess()
+            # self.postProcess_macro()
+            self.writeFilePostPro()
+            self.readFilePostPro()
+        else : 
+            #If sedFoamPostPro.h5 exists --> read it
+            self.readFilePostPro()
+
 
 
     def createmesh(self):
@@ -780,6 +430,8 @@ class sedFoamPostPro(object):
             dS_bottom = get_dS_bottom(Zb,V)
             ## -- Compute dz of each slice
             dz_slice = get_dz_slice(Zb,V)
+            ## -- Compute unique_z array
+            unique_z = np.unique(np.round(Zb,6))
             
             hf = h5py.File(self.directory + self.FolderSaveFiles +'/mesh.h5', 'w')
             hf.create_dataset('Xb',data=Xb)
@@ -788,6 +440,7 @@ class sedFoamPostPro(object):
             hf.create_dataset('V',data=V)
             hf.create_dataset('dS_bottom',data=dS_bottom)
             hf.create_dataset('dz_slice',data=dz_slice)
+            hf.create_dataset('unique_z',data=unique_z)
             hf.close()
         else : 
             # If 'mesh.h5' exists --> read it 
@@ -798,6 +451,7 @@ class sedFoamPostPro(object):
             V = np.array(hf.get('V'))
             dS_bottom = np.array(hf.get('dS_bottom'))
             dz_slice = np.array(hf.get('dz_slice'))
+            unique_z = np.array(hf.get('unique_z'))
         
         #Read '/pointerpostproc.nc'
         n2d, nz, pbed, pointer = read_point(self.directory + self.FolderSaveFiles)
@@ -820,14 +474,14 @@ class sedFoamPostPro(object):
         self.V = V
         self.dz_slice = dz_slice
         self.dS_bottom = dS_bottom
+        self.unique_z = unique_z
         self.ncell = ncell
         self.n2d = n2d
         self.nz = nz
         self.pbed = pbed
         self.pointer = pointer
-        self.createtime()#Keep unstructured array (to compute profikles with 'get_profiles.py')
+        self.createtime()#Keep unstructured array (to compute profiles with 'get_profiles.py')
     
-
 
     def createtime(self):
         # List entries in the case directory
@@ -870,194 +524,291 @@ class sedFoamPostPro(object):
     def postProcess(self):
         """
         Compute and write in .h5 file : 
+        #
+        # Instantanneous fields
+        #
              - zbed : position (in z direction) of the bed at each time step 
-               (such that phis < asint) [m]
+               (such that phis < asint) [m] (size : (n2d,Nt))
              - zbedload : position (in z direction) of the bedload layer at each time step
-               (such that phis < asusp) [m]
+               (such that phis < asusp) [m] (size : (n2d,Nt))
              - phis_bedload : Average fraction of volume fraction in bedload layer 
-               (average over depth) [-]
+               (average over depth) [-] (size : (n2d,Nt))
              - phis_susp : Average fraction of volume fraction in suspension layer 
-               (average over depth) [-]
-             - transport_rate : Integrated over depth the quantity: phis * (velcoity of particles) / (rhos * omega_0 * ds) [-]
-             - ustar_simu : Friction velocity at the bed [m/s]
-             - transport_rate_Yang_et_Nepf : Transport rate using Yang et Nepf law (2018) [-]
-             - error_transport : Error of transport between simulation and transport_rate_Yang_et_Nepf [%]
+               (average over depth) [-] (size : (n2d,Nt))
+        #
+        # Time averaged fields
+        #             
+             - transport_rate_simu : Integrated over depth the quantity: phis * (velcoity of particles) / (rhos * omega_0 * ds) [-]
+             - ustar_simu : Friction velocity at the bed [m/s] (size : (n2d,Nt))
+             - transport_rate_Yang_et_Nepf : Transport rate using Yang et Nepf law (2018) [-] (size : (n2d,Nt))
+             - error_transport : Error of transport between simulation and transport_rate_Yang_et_Nepf [%] (size : (n2d,Nt))
 
+             - macro_kt_star : macroscopic dimensionless TKE, averaged in time [-] (size : Nt)
+             - macro_transport_rate_simu : macroscopic dimensionless transport rate from simulations, averaged in time [-] (size : Nt)
+             - macro_transport_rate_Yang_et_Nepf : macroscopic dimensionless transport rate from Yang et Nepf (2018), averaged in time [-] (size : Nt)
+             - macro_tau_star : macroscopic dimensionless bed friction, averaged in time [-] (size : Nt)
+             - macro_zbed : #macroscopic position of bed, NOT averaged in time [-] (size : Nt)
         """
+        self.quantities = {} #Dict which stores each data
+
+
         k = -1 #Index for the time
-        if not os.path.exists(self.directory + self.FolderSaveFiles + '/alphainterface.h5') : 
-            # If '/alphainterface.h5' does not exist --> create it
-            self.zbed = np.zeros((self.n2d, self.Nt)) #Elevation of the bed
-            self.zbedload = np.zeros((self.n2d, self.Nt)) #Elevation of bed load layer
-            self.phis_bedload = np.zeros((self.n2d, self.Nt)) #Average value of volume fraction in bedload layer
-            self.phis_susp = np.zeros((self.n2d, self.Nt)) #Average value of volume fraction in supsension layer
-            self.transport_rate = np.zeros((self.n2d, self.Nt)) #Integrated value of transport rate above the bed
-            self.ustar_simu = np.zeros((self.n2d, self.Nt)) #Friction velocity at the bed 
-            self.kt_star = np.zeros((self.n2d, self.Nt)) #Dimensionless TKE
-            self.transport_rate_Yang_et_Nepf = np.zeros((self.n2d, self.Nt)) #Transport rate using Yang et Nepf law (2018)
-            self.error_transport = np.zeros((self.n2d, self.Nt)) #Error in transport rate 
+        
+        #### Create arrays for data of shape (n2d,Nt)
+        #
+        # Instantanneous fields
+        #
+        self.zbed = np.zeros((self.n2d, self.Nt)) #Elevation of the bed
+        self.zbedload = np.zeros((self.n2d, self.Nt)) #Elevation of bed load layer
+        self.phis_bedload = np.zeros((self.n2d, self.Nt)) #Average value of volume fraction in bedload layer
+        self.phis_susp = np.zeros((self.n2d, self.Nt)) #Average value of volume fraction in supsension layer
+        
+        #
+        # Time aveaged fields
+        #
+        self.transport_rate_simu = np.zeros((self.n2d, self.Nt)) #Integrated value of transport rate above the bed
+        self.ustar_simu = np.zeros((self.n2d, self.Nt)) #Friction velocity at the bed 
+        self.kt_star = np.zeros((self.n2d, self.Nt)) #Dimensionless TKE
+        self.transport_rate_Yang_et_Nepf = np.zeros((self.n2d, self.Nt)) #Transport rate using Yang et Nepf law (2018)
+        self.error_transport = np.zeros((self.n2d, self.Nt)) #Error in transport rate 
 
-            #Define array of 'ordered' quantities from OF 
-            alpha = np.zeros((self.n2d, self.nz, self.Nt))
-            U_a = np.zeros((self.n2d, self.nz, self.Nt))
-            ustar_simu = np.zeros((self.n2d, self.nz, self.Nt))
-            kt_star = np.zeros((self.n2d, self.nz, self.Nt))
-            transport_rate_Yang_et_Nepf = np.zeros((self.n2d, self.nz, self.Nt))
-            error_transport = np.zeros((self.n2d, self.nz, self.Nt))
-
-            for t in tqdm(self.tread):
-                print("Reading time: %s s" % t)
-                k = k + 1
-
-                # - Time
-                self.time[k] = float(t)
-
-                #Read 'unstructured' data from OF and 'order' it 
-                
-                
-                # - Volume fraction of particles
-                alphauns = fluidfoam.readscalar(self.directory , t, "alpha.a", verbose=True, precision=13)
-                alpha[:, :, k] = alphauns[self.pointer]
-               
-               
-                # - Velocity of particles (streamwise direction)
-                U_auns = fluidfoam.readvector(self.directory , t, "U.a", verbose=True, precision=13)
-                U_a[:, :, k] = U_auns[0][self.pointer]
-                
-                
-                # - Stress (Taub) (streamwise direction)
-                Taub_uns = fluidfoam.readtensor(self.directory , t, "Taub", verbose=True, precision=13)[0]
-                Taua_uns = fluidfoam.readtensor(self.directory , t, "Taua", verbose=True, precision=13)[0]
-                ustar_simu[:,:,k] = np.sqrt(np.abs(Taub_uns[self.pointer] + Taua_uns[self.pointer])/self.rho)
-                
-
-                # - SGS TKE (averaged in time)
-                if os.path.exists(self.directory + t +'/k.bMean') : 
-                    k_SGS = fluidfoam.readscalar(self.directory , t, "k.bMean", verbose=True, precision=13)
-                else : 
-                    k_SGS = np.zeros(len(alphauns))
-
-                # - Resolved TKE (averaged in time)
-                if os.path.exists(self.directory + t +'/U.bMean') : 
-                    U_bbar = fluidfoam.readvector(self.directory , t, "U.bMean", verbose=True, precision=13)
-                    UUbar = fluidfoam.readscalar(self.directory , t, "UUMean", verbose=True, precision=13)
-                    VVbar = fluidfoam.readscalar(self.directory , t, "VVMean", verbose=True, precision=13)
-                    WWbar = fluidfoam.readscalar(self.directory , t, "WWMean", verbose=True, precision=13)
-
-                else : 
-                    U_bbar = np.zeros((3,len(alphauns)))
-                    UUbar = np.zeros(len(alphauns))
-                    VVbar = np.zeros(len(alphauns))
-                    WWbar = np.zeros(len(alphauns))
+        #### Create arrays for data of shape (Nt) (i.e macroscopic data)
+        self.macro_kt_star = np.zeros(self.Nt) #dimensionless TKE
+        self.macro_transport_rate_simu = np.zeros(self.Nt) #dimensionless Transport rate from simulation
+        self.macro_transport_rate_Yang_et_Nepf = np.zeros(self.Nt) #dimensionless Transport rate from Yang & Nepf (2018)
+        self.macro_tau_star = np.zeros(self.Nt) #dimensionless bed friction
+        self.macro_zbed = np.zeros(self.Nt) #macroscopic position of bed
 
 
-                k_resol = (1/2.) * (UUbar - U_bbar[0] * U_bbar[0]
-                                  + VVbar - U_bbar[1] * U_bbar[1]
-                                  + WWbar - U_bbar[2] * U_bbar[2]
-                                   )
 
-                # - Total TKE
-                k_tot = k_resol + k_SGS
+        #Define array of 'ordered' quantities from OF 
+        alpha = np.zeros((self.n2d, self.nz, self.Nt))
+        U_a = np.zeros((self.n2d, self.nz, self.Nt))
+        U_aalpha_abar = np.zeros((self.n2d, self.nz, self.Nt))
+        ustar_simu = np.zeros((self.n2d, self.nz, self.Nt))
+        kt_star = np.zeros((self.n2d, self.nz, self.Nt))
+        transport_rate_Yang_et_Nepf = np.zeros((self.n2d, self.nz, self.Nt))
+        error_transport = np.zeros((self.n2d, self.nz, self.Nt))
+
+        #   
+        # Read raw data from OF and 'order' in (n2d,nz,Nt) shape arrays
+        #
+        for t in tqdm(self.tread):
+            print("Reading time: %s s" % t)
+            k = k + 1
+
+            # - Time
+            self.time[k] = float(t)
+            self.quantities['time'] = self.time
+
+            #Read 'unstructured' data from OF and 'order' in (n2d,nz,Nt) shape arrays
+            
+            #
+            # Instantanneous fields
+            #
+
+            # - Volume fraction of particles
+            alphauns = fluidfoam.readscalar(self.directory , t, "alpha.a", verbose=True, precision=13)
+            alpha[:, :, k] = alphauns[self.pointer]
+            
+            
+            # - Velocity of particles (streamwise direction)
+            U_auns = fluidfoam.readvector(self.directory , t, "U.a", verbose=True, precision=13)
+            U_a[:, :, k] = U_auns[0][self.pointer]
+            
+            
+            #
+            # Time averaged fields
+            #
+
+            # - Velocity x volume fraction of particles (averaged in time) (streamwise direction)
+            if os.path.exists(self.directory + t +'/U_aalpha_aMean') : 
+                U_aalpha_abar_uns = fluidfoam.readscalar(self.directory , t, "U_aalpha_aMean", verbose=True, precision=13)
+            else : 
+                U_aalpha_abar_uns = np.zeros(len(alphauns))
+            U_aalpha_abar[:, :, k] = U_aalpha_abar_uns[self.pointer]            
 
 
-                # - Dimensionless TKE
-                kt_star_uns = k_tot / ((self.rhos / self.rho) * self.g * self.ds)
-                kt_star[:,:,k] = kt_star_uns[self.pointer]
-                
-            #Compute and get the attributes
-            for i in range(self.n2d):
-                for t in range(self.Nt):
-                    if np.isnan(alpha[i,:, t]).any():
-                        pass
-                    else:
-                        ## -- ##
-                        bedcondi = np.min(np.where(alpha[i, :, t] <= self.asint)[0])
-                        self.zbed[i, t] = self.Zb[i,bedcondi]
+            # - Stress (Taub) (streamwise direction)
+            if os.path.exists(self.directory + t +'/TaubMean') : 
+                Taubbar_uns = fluidfoam.readtensor(self.directory , t, "TaubMean", verbose=True, precision=13)
+                Tauabar_uns = fluidfoam.readtensor(self.directory , t, "TauaMean", verbose=True, precision=13)
+            else : 
+                Taubbar_uns = np.zeros((9,len(alphauns)))
+                Tauabar_uns = np.zeros((9,len(alphauns)))
+            ustar_simu[:,:,k] = np.sqrt(np.abs(Taubbar_uns[0][self.pointer] + Tauabar_uns[0][self.pointer])/self.rho)
+            
+
+            # - SGS TKE (averaged in time)
+            if os.path.exists(self.directory + t +'/k.bMean') : 
+                #If SGS time averaged TKE is computed
+                k_SGS = fluidfoam.readscalar(self.directory , t, "k.bMean", verbose=True, precision=13)
+            else : 
+                #If SGS time averaged TKE is not computed --> set to zero
+                k_SGS = np.zeros(len(alphauns))
+
+            # - Resolved TKE (averaged in time)
+            if os.path.exists(self.directory + t +'/U.bMean') : 
+                #If Fields to compute TKE are computed 
+                U_bbar = fluidfoam.readvector(self.directory , t, "U.bMean", verbose=True, precision=13)
+                UUbar = fluidfoam.readscalar(self.directory , t, "UUMean", verbose=True, precision=13)
+                VVbar = fluidfoam.readscalar(self.directory , t, "VVMean", verbose=True, precision=13)
+                WWbar = fluidfoam.readscalar(self.directory , t, "WWMean", verbose=True, precision=13)
+
+            else : 
+                #If Fields to compute TKE are not computed --> set to zero 
+                U_bbar = np.zeros((3,len(alphauns)))
+                UUbar = np.zeros(len(alphauns))
+                VVbar = np.zeros(len(alphauns))
+                WWbar = np.zeros(len(alphauns))
+
+
+            k_resol = (1/2.) * (UUbar - U_bbar[0] * U_bbar[0]
+                                + VVbar - U_bbar[1] * U_bbar[1]
+                                + WWbar - U_bbar[2] * U_bbar[2]
+                                )
+
+            # - Total TKE
+            k_tot = k_resol + k_SGS
+
+
+            # - Dimensionless TKE
+            kt_star_uns = k_tot / (((self.rhos / self.rho) - 1) * self.g * self.ds)
+            kt_star[:,:,k] = kt_star_uns[self.pointer]
+        
+        #   
+        # Compute and get the attributes (for (n2d,Nt) shape arrays)
+        #
+        for i in range(self.n2d):
+            for t in range(self.Nt):
+                if np.isnan(alpha[i,:, t]).any():
+                    pass
+                else:
+                    ## -- ##
+                    bedcondi = np.min(np.where(alpha[i, :, t] <= self.asint)[0])
+                    self.zbed[i, t] = self.Zb[i,bedcondi]
+                    self.quantities['zbed'] = self.zbed
+                    
+                    ## -- ##
+                    bedloadcondi = np.min(np.where(alpha[i, :, t] <= self.asusp)[0])
+                    self.zbedload[i,t] = self.Zb[i,bedloadcondi]
+                    self.quantities['zbedload'] = self.zbedload
+
+                    ## -- ##
+                    self.phis_bedload[i,t] = (np.sum(self.V[i, :] * alpha[i, :, t],
+                                                    where=np.logical_and(self.Zb[i, :] <= self.zbedload[i,t],
+                                                                    self.Zb[i, :] >= self.zbed[i,t]))
+                                                    / np.sum(self.V[i, :],
+                                                    where=np.logical_and(self.Zb[i, :] <= self.zbedload[i,t],
+                                                                    self.Zb[i, :] >= self.zbed[i,t])))
+                    self.quantities['phis_bedload'] = self.phis_bedload
+
+                    ## -- ##
+                    self.phis_susp[i,t] = (np.sum(self.V[i, :] * alpha[i, :, t],
+                                                    where=self.Zb[i, :] > self.zbedload[i,t])
+                                                    / np.sum(self.V[i, :],
+                                                    where=self.Zb[i, :] > self.zbedload[i,t])
+                                            )
+                    self.quantities['phis_susp'] = self.phis_susp
+
+                    ## -- ##
+                    #Settling velocity of a particle in a fluid at rest
+                    s = self.rhos / self.rho
+                    omega_0 = np.sqrt((s-1) * self.g* self.ds) * ((np.sqrt((2/3) + (36 * self.nu ** 2)/((s-1) * self.g * self.ds**3)))
+                             - np.sqrt((36*self.nu**2)/((s-1) * self.g * self.ds**3)))
+                             
+                    self.transport_rate_simu[i,t] = (np.sum(U_aalpha_abar[i,:,t] * self.dz_slice[:],
+                                                     where = self.Zb[i, :] > self.zbed[i,t])) / (self.rhos * omega_0 * self.ds)
+                    self.quantities['transport_rate_simu'] = self.transport_rate_simu
+
+
+                    ## -- ##
+                    self.ustar_simu[i,t] = ustar_simu[i,bedloadcondi,t]
+                    self.quantities['ustar_simu'] = self.ustar_simu
+
+                    ## -- ##                      
+                    #kt_star computed at first value above the bed
+                    id_abovebed = np.min(np.where(self.Zb[i, :] > self.zbed[i,t])[0])
+                    self.kt_star[i,t] = kt_star[i,id_abovebed,t]
+                    self.quantities['kt_star'] = self.kt_star
+
+                    ## -- ##                      
+                    #Yang et Nepf law
+                    if self.kt_star[i,t] == 0 : 
+                        self.transport_rate_Yang_et_Nepf[i,t] = 0
+
+                    elif self.kt_star[i,t] < 0.95  : 
+                        self.transport_rate_Yang_et_Nepf[i,t] = 2.15 * np.exp(-2.06 /self.kt_star[i,t] )
+                    
+                    elif np.logical_and(self.kt_star[i,t] >= 0.95,self.kt_star[i,t] < 2.74 ) : 
+                        self.transport_rate_Yang_et_Nepf[i,t] = 0.27 * (self.kt_star[i,t])**3
+                    
+                    else : 
+                        self.transport_rate_Yang_et_Nepf[i,t] = np.nan
+                    
+                    self.quantities['transport_rate_Yang_et_Nepf'] = self.transport_rate_Yang_et_Nepf
+
+
+                    ## -- ##
+                    if self.transport_rate_Yang_et_Nepf[i,t] == 0 :
+                        #If 'transport_rate_Yang_et_Nepf' is set to zero because TKE is not computed : 
+                         self.error_transport[i,t] = np.nan
+                    else : 
+                        self.error_transport[i,t] = (np.abs(self.transport_rate_Yang_et_Nepf[i,t] - self.transport_rate_simu[i,t]) 
+                            / np.abs(self.transport_rate_Yang_et_Nepf[i,t])) * 100
+                    self.quantities['error_transport'] = self.error_transport
+
+        #
+        # Compute and get the attributes (for (Nt) shape arrays)
+        #
+        for t in range(self.Nt) : 
+            ## -- ##
+            self.macro_kt_star[t] = np.sum(self.kt_star[:,t] * self.dS_bottom) / np.sum(self.dS_bottom)
+            self.quantities['macro_kt_star'] = self.macro_kt_star
+
+            ## -- ##
+            self.macro_tau_star[t] = (np.sum(self.rho * self.ustar_simu[:,t]**2 * self.dS_bottom ) / (np.sum(self.dS_bottom))) / ((self.rhos - self.rho) * self.g * self.ds)
+            self.quantities['macro_tau_star'] = self.macro_tau_star
+
+            ## -- ##
+            self.macro_transport_rate_simu[t] = np.sum(self.transport_rate_simu[:,t] * self.dS_bottom) / np.sum(self.dS_bottom)
+            self.quantities['macro_transport_rate_simu'] = self.macro_transport_rate_simu
+
+            ## -- ##
+            if self.macro_kt_star[t] == 0 :
+                self.macro_transport_rate_Yang_et_Nepf[t] = 0
+            elif self.macro_kt_star[t] < 0.95  : 
+                self.macro_transport_rate_Yang_et_Nepf[t] = 2.15 * np.exp(-2.06 /self.macro_kt_star[t] )
+            elif np.logical_and(self.macro_kt_star[t] >= 0.95,self.macro_kt_star[t] < 2.74 ) : 
+                self.macro_transport_rate_Yang_et_Nepf[t] = 0.27 * (self.kt_star[t])**3
+            else : 
+                self.macro_transport_rate_Yang_et_Nepf[i,t] = np.nan
+            self.quantities['macro_transport_rate_Yang_et_Nepf'] = self.macro_transport_rate_Yang_et_Nepf
+
+            ## -- ##
+            self.macro_zbed[t] = np.sum(self.zbed[:,t] * self.dS_bottom) / np.sum(self.dS_bottom)
+            self.quantities['macro_zbed'] = self.macro_zbed
+
+
+            
+
+        
                         
-                        ## -- ##
-                        bedloadcondi = np.min(np.where(alpha[i, :, t] <= self.asusp)[0])
-                        self.zbedload[i,t] = self.Zb[i,bedloadcondi]
+    def writeFilePostPro(self):
+        path = os.path.join(self.directory, self.FolderSaveFiles, 'sedFoamPostPro.h5')
+        with h5py.File(path, 'w') as hf:
+            for name, data in self.quantities.items():
+                hf.create_dataset(name, data=data)
+        hf.close() 
 
-                        ## -- ##
-                        self.phis_bedload[i,t] = (np.sum(self.V[i, :] * alpha[i, :, t],
-                                                        where=np.logical_and(self.Zb[i, :] <= self.zbedload[i,t],
-                                                                        self.Zb[i, :] >= self.zbed[i,t]))
-                                                        / np.sum(self.V[i, :],
-                                                        where=np.logical_and(self.Zb[i, :] <= self.zbedload[i,t],
-                                                                        self.Zb[i, :] >= self.zbed[i,t])))
+        
+    def readFilePostPro(self):
+        for k, t in enumerate(tqdm(self.tread)):
+            print("\n Reading time: %s s" % t)
+            self.time[k] = float(t)
 
-
-                        ## -- ##
-                        self.phis_susp[i,t] = (np.sum(self.V[i, :] * alpha[i, :, t],
-                                                        where=self.Zb[i, :] > self.zbedload[i,t])
-                                                        / np.sum(self.V[i, :],
-                                                        where=self.Zb[i, :] > self.zbedload[i,t])
-                                                )
-                        ## -- ##
-                        #Velocity of a particle in a fluid at rest
-                        s = self.rhos / self.rho
-                        omega_0 = (np.sqrt((2/3) + (36 * self.nu ** 2)/((s-1) * self.g * self.ds**3)) - np.sqrt((36*self.nu**2)/((s-1) * self.g * self.ds**3))) * np.sqrt((s-1) * self.g* self.ds)
-                        self.transport_rate[i,t] = (np.sum(alpha[i,:,t] * U_a[i,:,t] * self.dz_slice[:],
-                                                where = np.logical_and(self.Zb[i, :] > self.zbed[i,t],self.Zb[i,:] < self.zbedload[i,t])
-                                                )) / (self.rhos * omega_0 * self.ds)
-
-
-
-                        ## -- ##
-                        self.ustar_simu[i,t] = ustar_simu[i,bedloadcondi,t]
-
-                        ## -- ##  
-                        self.kt_star[i,t] = (np.sum(kt_star[i,:,t] * self.dz_slice[:],
-                                                where = self.Zb[i, :] > self.zbed[i,t]
-                                                )) / (np.sum(self.dz_slice[:],
-                                                where = self.Zb[i, :] > self.zbed[i,t]
-                                                ))
-                        #Yang et Nepf law
-                        if self.kt_star[i,t] == 0 : 
-                            self.transport_rate_Yang_et_Nepf[i,t] = 0
-
-                        elif self.kt_star[i,t] < 0.95  : 
-                            self.transport_rate_Yang_et_Nepf[i,t] = 2.15 * np.exp(-2.06 /self.kt_star[i,t] )
-                        
-                        elif np.logical_and(self.kt_star[i,t] >= 0.95,self.kt_star[i,t] < 2.74 ) : 
-                            self.transport_rate_Yang_et_Nepf[i,t] = 0.27 * (self.kt_star[i,t])**3
-                        
-                        else : 
-                            self.transport_rate_Yang_et_Nepf[i,t] = np.nan 
-
-
-                        ## -- ##
-                        self.error_transport[i,t] = (np.abs(self.transport_rate[i,t] - self.transport_rate_Yang_et_Nepf[i,t]) 
-                            / self.transport_rate_Yang_et_Nepf[i,t]) * 100
-
-                      
-                            
-            hf = h5py.File(self.directory + self.FolderSaveFiles+'/alphainterface.h5', 'w')
-            hf.create_dataset('zbed',data=self.zbed)
-            hf.create_dataset('zbedload',data=self.zbedload)
-            hf.create_dataset('phis_bedload',data=self.phis_bedload)
-            hf.create_dataset('phis_susp',data=self.phis_susp)
-            hf.create_dataset('transport_rate',data=self.transport_rate)
-            hf.create_dataset('ustar_simu',data=self.ustar_simu)
-            hf.create_dataset('kt_star',data=self.kt_star)
-            hf.create_dataset('transport_rate_Yang_et_Nepf',data=self.transport_rate_Yang_et_Nepf)
-            hf.create_dataset('error_transport',data=self.error_transport)
-            hf.close()
-        else :
-            # If '/alphainterface.h5' exists --> read it
-            for t in tqdm(self.tread):
-                print("\n Reading time: %s s" % t)
-                k = k + 1
-                self.time[k] = float(t)
-            with h5py.File(self.directory + self.FolderSaveFiles + '/alphainterface.h5', 'r') as hf:
-                self.zbed = np.array(hf.get('zbed'))
-                self.zbedload = np.array(hf.get('zbedload'))
-                self.phis_bedload = np.array(hf.get('phis_bedload'))
-                self.phis_susp = np.array(hf.get('phis_susp'))
-                self.transport_rate = np.array(hf.get('transport_rate'))
-                self.ustar_simu = np.array(hf.get('ustar_simu'))
-                self.kt_star = np.array(hf.get('kt_star'))
-                self.transport_rate_Yang_et_Nepf = np.array(hf.get('transport_rate_Yang_et_Nepf'))
-                self.error_transport = np.array(hf.get('error_transport'))
-
-            #hf.close()
+        path = os.path.join(self.directory, self.FolderSaveFiles, 'sedFoamPostPro.h5')
+        with h5py.File(path, 'r') as hf:
+            for key in hf.keys():
+                setattr(self, key, np.array(hf[key]))
+        hf.close()

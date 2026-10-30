@@ -278,6 +278,8 @@ def get_Cd(simu,phi, mode = 'total', D = 0.01,num_cylinder = 2, rho = 1000) :
 
     return np.array(Cd)
 
+
+
 """
 Get geometric characteristic on the mesh 
 """
@@ -735,7 +737,9 @@ def modif_Rep(simu,Reps = [500,1000,1500],atol = 100) :
         if np.isclose(simu.Rep,Rep , atol = atol) : 
             return(Rep)
 
-def dict_color_map(Reps = [500 , 1000 , 1500] , colors = ['#75D054FF', '#3B528BFF','#440154FF']) : 
+#  colors = ['#75D054FF', '#3B528BFF','#440154FF'] #From viridis
+# colors = ['#FDB52D','#D25170','#7D03A6'] #From spectral
+def dict_color_map(Reps = [500 , 1000 , 1500] , colors = ['#9BBBFF','#4DC269','#F1824A']) : 
     """
     Function which assosicate a color to each value of Rep
     """

@@ -278,6 +278,33 @@ def get_Cd(simu,phi, mode = 'total', D = 0.01,num_cylinder = 2, rho = 1000) :
 
     return np.array(Cd)
 
+def extract_profile(simu, var, dir, x0=None, y0=None, z0=None, drmin=0.0):
+        #From remichassagne fluidfoam/openfoamsimu.py
+        """
+        Extract a the closest vertical profile from 3D simulation
+        Assume that vettical axis is the z axis
+        var : variable to extract profile
+        dir : 0 (x profile), 1 (y profile) or 2 (z profile)
+        """
+        if dir == 0:
+            closestCell = np.sqrt((simu.y-y0)**2+(simu.z-z0)**2).argmin()
+            y0 = simu.y[closestCell] # x coordinate of the closest cell
+            z0 = simu.z[closestCell] # y coordinate of the closest cell
+            I = np.where((np.abs(simu.y-y0)<=drmin)&(np.abs(simu.z-z0)<=drmin))[0]
+            return simu.x[I], var[I]
+        elif dir == 1:
+            closestCell = np.sqrt((simu.x-x0)**2+(simu.z-z0)**2).argmin()
+            x0 = simu.x[closestCell] # x coordinate of the closest cell
+            z0 = simu.z[closestCell] # y coordinate of the closest cell
+            I = np.where((np.abs(simu.x-x0)<=drmin)&(np.abs(simu.z-z0)<=drmin))[0]
+            return simu.y[I], var[I]
+        if dir == 2:
+            closestCell = np.sqrt((simu.x-x0)**2+(simu.y-y0)**2).argmin()
+            x0 = simu.x[closestCell] # x coordinate of the closest cell
+            y0 = simu.y[closestCell] # y coordinate of the closest cell
+            I = np.where((np.abs(simu.x-x0)<=drmin)&(np.abs(simu.y-y0)<=drmin))[0]
+            return simu.z[I], var[I]
+
 
 
 """

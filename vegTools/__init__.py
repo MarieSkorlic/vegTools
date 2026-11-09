@@ -3,7 +3,7 @@ Writes in a NetCDF file important fields for 3D-LES pimpleFoam simulations
 """
 from vegTools.simuPostPro import simuPostPro
 """
-Computes bed elevation of sedFoam simulations (requires having loaded OpenFoam environment)
+Computes bed elevation of sedFoam simulations
 """
 from vegTools.sedFoamPostPro import sedFoamPostPro
 from vegTools.sedFoamPostPro import divergence,ddt
@@ -18,6 +18,7 @@ Get average profiles
 
 from vegTools.functions import get_profiles , get_viscous_stress, get_primeprime, get_mean_profiles_x , get_mean_profiles_x_structured
 from vegTools.functions import get_fdz,get_Cd
+from vegTools.functions import extract_profile
 
 """
 Get geometric characteristic on the mesh 

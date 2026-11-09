@@ -45,12 +45,12 @@ class simuPostPro(object):
     
 
 
-    def __init__(self,  path=None, boundary = None, simu=None, timeStep=None, structured=False,
-                dataToLoad=None,deletefile = False, precision=15, order='F'):
+    def __init__(self,  path=None, simu=None, timeStep=None, 
+                    boundary = ['cylinder_1' , 'cylinder_2','bottom'],
+                    structured=False,
+                    deletefile = False,
+                    dataToLoad=None,NetCDF = True, precision=15, order='F'):
         
-        if boundary is None : 
-            boundary = ['cylinder_1' , 'cylinder_2','bottom']
-
 
         if path == None and simu == None:
             # If nothing if given, consider the current directory as the 
@@ -167,8 +167,8 @@ class simuPostPro(object):
         for each variable
         """
         self.profiles = {}
-        
-        # in sedFoam velocity is U_b and U_a, in pimpleFoam velocity is U
+
+        #in sedFoam velocity is U_b and U_a, in pimpleFoam velocity is U
         if hasattr(self, 'U_b0'):
             s = ['_b', '_a']
         else:
@@ -655,20 +655,34 @@ class simuPostPro(object):
         self.W = D * np.sqrt(np.pi/(2*self.phi))
 
         #TKE
-        if hasattr(self, 'turbulenceProperties_kbar') :
-            #If SGS TKE computed 
-            TKE_per_cell = ((1./2.) * ((
-                                        (U0 - Ubar0)**2 + 
-                                        (U1 - Ubar1)**2 + 
-                                        (U2 - Ubar2)**2 )) 
-                                        + self.turbulenceProperties_kbar)
+        var_to_compute_TKE = ['UUbar','VVbar','WWbar', f'U{s}bar0',f'U{s}bar1',f'U{s}bar2'  ]
+        if any(v not in self.variables for v in var_to_compute_TKE):
+            #If a variable is missing for computing the TKE : each component = 0 
+            Uprime2 = np.zeros(len(simu.x)) #Set to zero
+            Vprime2 = np.zeros(len(simu.x)) #Set to zero
+            Wprime2 = np.zeros(len(simu.x)) #Set to zero
         else : 
-            # If SGS TKE not computed
-            TKE_per_cell = (1./2.) * (
-                                        (U0 - Ubar0)**2 + 
-                                        (U1 - Ubar1)**2 + 
-                                        (U2 - Ubar2)**2)
-                                        
+            Uprime2 = self.UUbar - Ubar0 * Ubar0 
+            Vprime2 = self.VVbar - Ubar1 * Ubar1
+            Wprime2 = self.WWbar - Ubar2 * Ubar2 
+        
+        #Resolved TKE
+        k_resol_per_cell = (1/2) * (Uprime2 + Vprime2 + Wprime2)
+        
+        #SGS TKE
+        if hasattr(self , 'turbulenceProperties_kbar') :
+            #If SGS turbulence has been computed (for pimpleFoam simulations) : 
+            k_SGS_per_cell = self.turbulenceProperties_kbar
+        elif hasattr(self , 'k_bbar') :
+            k_SGS_per_cell = self.k_bbar
+        else :
+            #If SGS turbulence has not been computed :  
+            k_SGS_per_cell = np.zeros(len(simu.x)) #Set to zero
+
+
+        #Total TKE
+        TKE_per_cell = k_resol_per_cell + k_SGS_per_cell
+                                       
         self.k_brack = np.sum(TKE_per_cell * self.V, where = self.z/D > 1) / np.sum(self.V, where = self.z/D > 1)
 
 

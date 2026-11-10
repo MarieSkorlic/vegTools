@@ -14,6 +14,7 @@ from fluidfoam import readmesh, readfield, OpenFoamFile, readscalar , readvector
 from vegTools.functions import get_profiles, get_dz_slice,get_fdz,get_Cd, read_description,get_primeprime
 from mathtools import derivate_wall
 import netCDF4 as nc
+import pandas as pd
 from pathlib import Path
 
 class Error(Exception):
@@ -49,7 +50,10 @@ class simuPostPro(object):
                     boundary = ['cylinder_1' , 'cylinder_2','bottom'],
                     structured=False,
                     deletefile = False,
+                    rho = 1000, #[kg/m3]
                     dataToLoad=None,NetCDF = True, precision=15, order='F'):
+        #Attributes
+        self.rho = rho
         
 
         if path == None and simu == None:
@@ -108,6 +112,7 @@ class simuPostPro(object):
                 self.compute_profiles_DKE()
                 #Compute macroscopic quantities
                 self.compute_macroscopic_quantities()
+                self.compute_gradp()
                 #Write and readNetCDF for postProcessed Data
                 self.writeNetCDFPostPro(boundary = boundary)
                 self.readNetCDF(filename=filenamePostPro)
@@ -122,11 +127,13 @@ class simuPostPro(object):
                 self.compute_profiles_DKE()
                 #Compute macroscopic quantities
                 self.compute_macroscopic_quantities()
+                self.compute_gradp()
                 #Write and readNetCDF for postProcessed Data
                 self.writeNetCDFPostPro(boundary = boundary)
                 self.readNetCDF(filename=filenamePostPro)
         else : 
             self.readNetCDF(filename=filenamePostPro)
+            self.compute_gradp()
      
     def add_variable(self, name, value):
         """
@@ -143,6 +150,128 @@ class simuPostPro(object):
         #Add attribute only if not in self.variables
         if python_name not in self.variables:
             self.variables.append(python_name)
+
+
+    def compute_gradp(self) : 
+        """
+        Function which computed (based on OAR.XXX.stdout files) the pressure gradient in x direction
+        """
+        
+        if not os.path.exists(self.directory + 'postProcessing/pressure_gradient.txt') : 
+            # If the file 'pressure_gradient.txt' does not exist --> create it 
+            #List entries of the directory and keep only OAR.XXX.stdout files
+            entries = os.listdir(self.directory)
+            files = []
+            for i,ent in enumerate(entries) : 
+                if ent.startswith('OAR') : 
+                    if ent.endswith('stdout') : 
+                        files.append(ent)
+
+            #Need to reorder them in chronological order
+            # --> for each of the files, read last timeStep 
+            # and reorder 'files' list accordingly
+            TimesToReorder = []
+            for file in files : 
+                with open(self.directory + file, 'r') as f:
+                    for line in f:
+                        if line.startswith("Time ="):
+                            parts = line.split("Time = ")  
+                            if len(parts) > 1:  
+                                Time = parts[1].strip()
+                TimesToReorder.append(Time)
+
+            #Associate last timeStep and name of file to reorder them
+            pairs = [(time,file) for (time,file) in zip(TimesToReorder,files)]
+            sorted(pairs)
+
+            # Reorganise file and write in as a list of single values (and not tuple)
+            files = []
+            for (time,file) in pairs : 
+                files.append(file)
+
+            #
+            # Read OAR.XXX.stdout file
+            # 
+            list_pressure_gradient = []
+            list_Time = []
+            list_deltaT = []
+            for file in files :
+                #Pressure gradient 
+                previous_line = ""  # Stocke la ligne précédente
+                with open(self.directory + file, 'r') as f:
+                    for line in f:
+                        if line.startswith("Pressure gradient source: uncorrected Ubar"):  
+                            if previous_line.startswith("time step continuity errors"):
+                                parts = line.split("pressure gradient = ")  
+                                if len(parts) > 1:  
+                                    pressure_gradient = parts[1].strip()  
+                                    list_pressure_gradient.append(float(pressure_gradient))
+                        previous_line = line
+
+                #Time
+                with open(self.directory + file, 'r') as f:
+                    for line in f:
+                        if line.startswith("Time ="):
+                            parts = line.split("Time = ")  
+                            if len(parts) > 1:  
+                                Time = parts[1].strip()  
+                                list_Time.append(float(Time))
+                #deltaT
+                with open(self.directory + file, 'r') as f:
+                        for line in f:
+                            if line.startswith("deltaT ="):
+                                parts = line.split("deltaT = ")  
+                                if len(parts) > 1:  
+                                    deltaT = parts[1].strip()
+                                    deltaT = deltaT.split()[0]  # To remove '< X' in the line
+                                    list_deltaT.append(float(deltaT))
+
+                #Adjust length of lists to get values while running case 
+                min_length = min(len(list_Time), len(list_deltaT), len(list_pressure_gradient))
+
+                # Transform lists which have the same length
+                list_Time = list_Time[:min_length]
+                list_deltaT = list_deltaT[:min_length]
+                list_pressure_gradient = list_pressure_gradient[:min_length]
+
+                df = pd.DataFrame({'Time': list_Time,'deltaT': list_deltaT, 'grad(p)' : list_pressure_gradient })
+                df.to_csv(self.directory + "postProcessing/pressure_gradient.txt" , sep='\t', index=False)
+
+
+        # Read 'pressure_gradient.txt' file
+        df_grad_p = pd.read_csv(self.directory + "postProcessing/pressure_gradient.txt", delimiter="\t")
+
+        # Find the value of 'time_to_start_Avg' corresponding to the time at which the 
+        # time averaging of the fields start --> look for 'timeStart' in controlDict file 
+        timeStartAvg = []
+        with open(self.directory + 'system/controlDict', 'r') as f:
+            for line in f:
+                if 'timeStart' in line.split() : 
+                    timeStartAvg.append(line.split()[-1]) #Get only the value of timeStart and not the string 'timeStart'
+        timeStartAvg = timeStartAvg[0] #In the controlDict file, the first 'timeStart' corresponds to 'fieldAverage'
+                                       # the second corresponds to 'probes' --> we take the first
+
+        self.timeStartAvg = float(timeStartAvg[:-1]) # Remove the final ';' of the line and convert to float
+
+        #Compute average of pressure gradient
+        if 'deltaT' in df_grad_p : 
+            #If deltaT is computed (i.e adaptative time step), compute average deltaT weighted by deltaT
+            df_grad_p['grad(p)dt'] = df_grad_p['grad(p)'] * df_grad_p['deltaT']
+
+            if self.timeStartAvg > 0.0 : 
+                mask = np.where(df_grad_p['Time'] > self.timeStartAvg)[0]  #Get value of time where time is greater than time_to_start
+                df_grad_p['Time'] = df_grad_p['Time'][mask]
+                df_grad_p['deltaT'] = df_grad_p['deltaT'][mask]
+                df_grad_p['grad(p)'] = df_grad_p['grad(p)'][mask]
+                df_grad_p['grad(p)dt'] = df_grad_p['grad(p)dt'][mask]
+
+            df_sum = df_grad_p.sum()
+            #Give attributes 
+            #Single value
+            self.grad_p_bar = - (df_sum['grad(p)dt'] / df_sum['deltaT']) * self.rho   #[Pa/m]
+            #list of values
+            self.list_Time = df_grad_p['Time'].values
+            self.list_deltaT = df_grad_p['deltaT'].values
 
 
     def compute_simulations_data(self) :

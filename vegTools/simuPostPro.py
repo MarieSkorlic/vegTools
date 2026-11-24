@@ -81,9 +81,17 @@ class simuPostPro(object):
             if self.directory.endswith('/') is False: 
                 self.directory += '/'
         
-        if deletefile and os.path.exists(self.directory + 'fieldsPostPro.nc'): 
-            #If deletefile == True , remove 'fieldsPostPro.nc'
-            os.system(f'rm -r {self.directory}fieldsPostPro.nc')
+        if deletefile : 
+            #If deletefile == True
+            if os.path.exists(self.directory + 'fieldsPostPro.nc') : 
+                #If 'fieldsPostPro.nc' exists --> remove it 
+                os.system(f'rm -r {self.directory}fieldsPostPro.nc')
+            if os.path.exists(self.directory + 'postProcessing/pressure_gradient.txt') : 
+                #If 'pressure_gradient.txt' exists --> remove it 
+                os.system(f'rm -r {self.directory}/postProcessing/pressure_gradient.txt')
+            if os.path.exists(self.directory + 'postProcessing/OARfilesDATA.txt') : 
+                #If 'OARfilesDATA.txt' exists --> remove it 
+                os.system(f'rm -r {self.directory}/postProcessing/OARfilesDATA.txt')
         
         
         """
@@ -112,7 +120,7 @@ class simuPostPro(object):
                 self.compute_profiles_DKE()
                 #Compute macroscopic quantities
                 self.compute_macroscopic_quantities()
-                self.compute_gradp()
+                self.readOARfiles()
                 #Write and readNetCDF for postProcessed Data
                 self.writeNetCDFPostPro(boundary = boundary)
                 self.readNetCDF(filename=filenamePostPro)
@@ -127,13 +135,13 @@ class simuPostPro(object):
                 self.compute_profiles_DKE()
                 #Compute macroscopic quantities
                 self.compute_macroscopic_quantities()
-                self.compute_gradp()
+                self.readOARfiles()
                 #Write and readNetCDF for postProcessed Data
                 self.writeNetCDFPostPro(boundary = boundary)
                 self.readNetCDF(filename=filenamePostPro)
         else : 
             self.readNetCDF(filename=filenamePostPro)
-            self.compute_gradp()
+            self.readOARfiles()
      
     def add_variable(self, name, value):
         """
@@ -152,9 +160,14 @@ class simuPostPro(object):
             self.variables.append(python_name)
 
 
-    def compute_gradp(self) : 
+    def compute_gradp_save(self) : 
         """
-        Function which computed (based on OAR.XXX.stdout files) the pressure gradient in x direction
+        Function which computed (based on OAR.XXX.stdout files) : 
+            - timeStartAvg : time at which fields are averaged (based on system/controlDict)
+            - grad_p_bar  : value of time averaged pressure gradient
+            - list_Time = list of time steps starting from timeStartAvg
+            - list_deltaT = list of deltaT starting from timeStartAvg
+            - list_gradp = list of pressure gradient starting from timeStartAvg
         """
         
         if not os.path.exists(self.directory + 'postProcessing/pressure_gradient.txt') : 
@@ -272,7 +285,384 @@ class simuPostPro(object):
             #list of values
             self.list_Time = df_grad_p['Time'].values
             self.list_deltaT = df_grad_p['deltaT'].values
+            self.list_gradp = df_grad_p['grad(p)'].values
 
+
+    def readOARfiles(self) : 
+        """
+        Function which computed (based on OAR.XXX.stdout files) : 
+            - timeStartAvg : time at which fields are averaged (based on system/controlDict)
+            - grad_p_bar  : value of time averaged pressure gradient
+            - list_Time  : list of time steps starting from timeStartAvg
+            - list_deltaT : list of deltaT starting from timeStartAvg
+            - list_gradp : list of pressure gradient starting from timeStartAvg
+            - clockTime : clockTimle of simulations
+            - numberOfSubdomains : number of subdomains for decomposition  (based on system/decomposeParDict)
+            - tCPU : CPU time (clockTime * numberOfSubdomains / 3600) in hours
+        """
+        if not os.path.exists(self.directory + 'postProcessing/OARfilesDATA.txt') : 
+            #
+            #Get ClockTime, numberOfSubdomains & tCPU
+            #
+            #List entries of the directory and keep only OAR.XXX.stdout files
+            entries = os.listdir(self.directory)
+            files = []
+            for i,ent in enumerate(entries) : 
+                if ent.startswith('OAR') : 
+                    if ent.endswith('stdout') : 
+                        files.append(ent)
+            #Need to reorder OAR.XXX.stdout files in chronological order
+            # --> for each of the files, read last timeStep 
+            # and reorder 'OARfiles' list accordingly
+            TimesToReorder = []
+            for file in files : 
+                with open(self.directory + file, 'r') as f:
+                    for line in f:
+                        if line.startswith("Time ="):
+                            parts = line.split("Time = ")  
+                            if len(parts) > 1:  
+                                Time = parts[1].strip()
+                TimesToReorder.append(Time)
+
+                #Associate last timeStep and name of file to reorder them
+                pairs = [(time,file) for (time,file) in zip(TimesToReorder,files)]
+                sorted(pairs)
+
+                # Reorganise file and write in as a list of single values (and not tuple)
+                self.OARfiles = []
+                for (time,file) in pairs : 
+                    self.OARfiles.append(file)
+
+            #Clock time
+            self.ClockTime = 0
+            for file in self.OARfiles : 
+                print(f'Reading {file}')
+                with open(self.directory + file, 'r') as f:
+                    for line in f:
+                        if line.startswith('ExecutionTime') :
+                            ClockTime = float(line.split()[6])
+                self.ClockTime = self.ClockTime + ClockTime #Accumulate value of ClockTime over the different OAR.XXX.stdout files
+            #Find the number of procs used in decomposition 
+            # --> look for 'numberOfSubdomains' in system/decomposeParDict
+            self.numberOfSubdomains = np.nan
+            if os.path.exists(self.directory + 'system/decomposeParDict') : 
+                    with open(self.directory + 'system/decomposeParDict', 'r') as f:
+                        for line in f:
+                            if 'numberOfSubdomains' in line.split() : 
+                                self.numberOfSubdomains = int(line.split()[-1][:-1]) #Remove the final ';' and transform into int
+            
+
+
+            #Compute tCPU based on ClockTime and numberOfSubdomains
+            self.tCPU = (self.numberOfSubdomains * self.ClockTime) / 3600 #In hours of CPU time
+
+            #
+            # write in 'postProcessing/OARfilesDATA.txt' file
+            #
+            df = pd.DataFrame({
+                              'ClockTime': self.ClockTime, 
+                              'numberOfSubdomains' : self.numberOfSubdomains,
+                              'tCPU' : self.tCPU,
+                              'OARfiles': self.OARfiles
+                               })
+            df.to_csv(self.directory + 'postProcessing/OARfilesDATA.txt' , sep='\t', index=False)
+
+        #
+        # Read 'postProcessing/OARfilesDATA.txt' file
+        #
+        df = pd.read_csv(self.directory + 'postProcessing/OARfilesDATA.txt', delimiter="\t")
+        self.OARfiles = df['OARfiles'].values
+        self.ClockTime = df['ClockTime'].values[0]
+        self.numberOfSubdomains = df['numberOfSubdomains'].values[0]
+        self.tCPU = df['tCPU'].values[0]
+
+
+
+        if not os.path.exists(self.directory + 'postProcessing/pressure_gradient.txt') :
+            #
+            # Read OAR.XXX.stdout file
+            # 
+            list_pressure_gradient = []
+            list_Time = []
+            list_deltaT = []
+            for file in files :
+                #Pressure gradient 
+                previous_line = ""  # Stocke la ligne précédente
+                with open(self.directory + file, 'r') as f:
+                    for line in f:
+                        if line.startswith("Pressure gradient source: uncorrected Ubar"):  
+                            if previous_line.startswith("time step continuity errors"):
+                                parts = line.split("pressure gradient = ")  
+                                if len(parts) > 1:  
+                                    pressure_gradient = parts[1].strip()  
+                                    list_pressure_gradient.append(float(pressure_gradient))
+                        previous_line = line
+
+                #Time
+                with open(self.directory + file, 'r') as f:
+                    for line in f:
+                        if line.startswith("Time ="):
+                            parts = line.split("Time = ")  
+                            if len(parts) > 1:  
+                                Time = parts[1].strip()  
+                                list_Time.append(float(Time))
+                #deltaT
+                with open(self.directory + file, 'r') as f:
+                        for line in f:
+                            if line.startswith("deltaT ="):
+                                parts = line.split("deltaT = ")  
+                                if len(parts) > 1:  
+                                    deltaT = parts[1].strip()
+                                    deltaT = deltaT.split()[0]  # To remove '< X' in the line
+                                    list_deltaT.append(float(deltaT))
+
+                #Adjust length of lists to get values while running case 
+                min_length = min(len(list_Time), len(list_deltaT), len(list_pressure_gradient))
+
+                # Transform lists which have the same length
+                list_Time = list_Time[:min_length]
+                list_deltaT = list_deltaT[:min_length]
+                list_pressure_gradient = list_pressure_gradient[:min_length]
+
+                #
+                # Write in a .txt file
+                #
+                df = pd.DataFrame({'Time': list_Time,'deltaT': list_deltaT, 'grad(p)' : list_pressure_gradient })
+                df.to_csv(self.directory + "postProcessing/pressure_gradient.txt" , sep='\t', index=False)
+
+
+        #
+        # Read 'pressure_gradient.txt' file
+        #
+        df_grad_p = pd.read_csv(self.directory + "postProcessing/pressure_gradient.txt", delimiter="\t")
+
+        # Find the value of 'time_to_start_Avg' corresponding to the time at which the 
+        # time averaging of the fields start --> look for 'timeStart' in controlDict file 
+        timeStartAvg = []
+        with open(self.directory + 'system/controlDict', 'r') as f:
+            for line in f:
+                if 'timeStart' in line.split() : 
+                    timeStartAvg.append(line.split()[-1][:-1]) #Get only the value of timeStart 
+                                                                #and not the string 'timeStart'
+                                                                # + Remove the final ';' of the line
+                else : 
+                    # if no 'timeStart' in 'controlDict' --> set to 'nan'
+                    timeStartAvg.append(np.nan)
+        timeStartAvg = timeStartAvg[0] #In the controlDict file, the first 'timeStart' corresponds to 'fieldAverage'
+                                       # the second corresponds to 'probes' --> we take the first
+
+        self.timeStartAvg = float(timeStartAvg) #convert to float
+
+        #Compute average of pressure gradient
+        if 'deltaT' in df_grad_p : 
+            #If deltaT is computed (i.e adaptative time step), compute average deltaT weighted by deltaT
+            df_grad_p['grad(p)dt'] = df_grad_p['grad(p)'] * df_grad_p['deltaT']
+
+
+            #list of values
+            self.list_Time = df_grad_p['Time'].values
+            self.list_deltaT = df_grad_p['deltaT'].values
+            self.list_gradp = df_grad_p['grad(p)'].values
+
+            #Remove firsts seconds (if necessary) to get correct time average
+            if self.timeStartAvg > 0.0 : 
+                mask = np.where(df_grad_p['Time'] > self.timeStartAvg)[0]  #Get value of time where time is greater than time_to_start
+                df_grad_p['Time'] = df_grad_p['Time'][mask]
+                df_grad_p['deltaT'] = df_grad_p['deltaT'][mask]
+                df_grad_p['grad(p)'] = df_grad_p['grad(p)'][mask]
+                df_grad_p['grad(p)dt'] = df_grad_p['grad(p)dt'][mask]
+
+            df_sum = df_grad_p.sum()
+            #Give attributes 
+            #Single value
+            if df_sum['deltaT'] != 0 : 
+                self.grad_p_bar = - (df_sum['grad(p)dt'] / df_sum['deltaT']) * self.rho   #[Pa/m]
+            else : 
+                 self.grad_p_bar = 0 
+    
+    def readOARfiles_save(self) : 
+        """
+        Function which computed (based on OAR.XXX.stdout files) : 
+            - timeStartAvg : time at which fields are averaged (based on system/controlDict)
+            - grad_p_bar  : value of time averaged pressure gradient
+            - list_Time  : list of time steps starting from timeStartAvg
+            - list_deltaT : list of deltaT starting from timeStartAvg
+            - list_gradp : list of pressure gradient starting from timeStartAvg
+            - clockTime : clockTimle of simulations
+            - numberOfSubdomains : number of subdomains for decomposition  (based on system/decomposeParDict)
+            - tCPU : CPU time (clockTime * numberOfSubdomains / 3600) in hours
+        """
+        if not os.path.exists(self.directory + 'postProcessing/OARfilesDATA.txt') : 
+            #
+            #Get ClockTime, numberOfSubdomains & tCPU
+            #
+            #List entries of the directory and keep only OAR.XXX.stdout files
+            entries = os.listdir(self.directory)
+            files = []
+            for i,ent in enumerate(entries) : 
+                if ent.startswith('OAR') : 
+                    if ent.endswith('stdout') : 
+                        files.append(ent)
+            #Need to reorder OAR.XXX.stdout files in chronological order
+            # --> for each of the files, read last timeStep 
+            # and reorder 'OARfiles' list accordingly
+            TimesToReorder = []
+            for file in files : 
+                with open(self.directory + file, 'r') as f:
+                    for line in f:
+                        if line.startswith("Time ="):
+                            parts = line.split("Time = ")  
+                            if len(parts) > 1:  
+                                Time = parts[1].strip()
+                TimesToReorder.append(Time)
+
+                #Associate last timeStep and name of file to reorder them
+                pairs = [(time,file) for (time,file) in zip(TimesToReorder,files)]
+                sorted(pairs)
+
+                # Reorganise file and write in as a list of single values (and not tuple)
+                self.OARfiles = []
+                for (time,file) in pairs : 
+                    self.OARfiles.append(file)
+
+            #Clock time
+            self.ClockTime = 0
+            for file in self.OARfiles : 
+                print(f'Reading {file}')
+                with open(self.directory + file, 'r') as f:
+                    for line in f:
+                        if line.startswith('ExecutionTime') :
+                            ClockTime = float(line.split()[6])
+                self.ClockTime = self.ClockTime + ClockTime #Accumulate value of ClockTime over the different OAR.XXX.stdout files
+            #Find the number of procs used in decomposition 
+            # --> look for 'numberOfSubdomains' in system/decomposeParDict
+            self.numberOfSubdomains = np.nan
+            if os.path.exists(self.directory + 'system/decomposeParDict') : 
+                    with open(self.directory + 'system/decomposeParDict', 'r') as f:
+                        for line in f:
+                            if 'numberOfSubdomains' in line.split() : 
+                                self.numberOfSubdomains = int(line.split()[-1][:-1]) #Remove the final ';' and transform into int
+            
+
+
+            #Compute tCPU based on ClockTime and numberOfSubdomains
+            self.tCPU = (self.numberOfSubdomains * self.ClockTime) / 3600 #In hours of CPU time
+
+            #
+            # write in 'postProcessing/OARfilesDATA.txt' file
+            #
+            df = pd.DataFrame({
+                              'ClockTime': self.ClockTime, 
+                              'numberOfSubdomains' : self.numberOfSubdomains,
+                              'tCPU' : self.tCPU,
+                              'OARfiles': self.OARfiles
+                               })
+            df.to_csv(self.directory + 'postProcessing/OARfilesDATA.txt' , sep='\t', index=False)
+
+        #
+        # Read 'postProcessing/OARfilesDATA.txt' file
+        #
+        df = pd.read_csv(self.directory + 'postProcessing/OARfilesDATA.txt', delimiter="\t")
+        self.OARfiles = df['OARfiles'].values
+        self.ClockTime = df['ClockTime'].values[0]
+        self.numberOfSubdomains = df['numberOfSubdomains'].values[0]
+        self.tCPU = df['tCPU'].values[0]
+
+
+
+        if not os.path.exists(self.directory + 'postProcessing/pressure_gradient.txt') :
+            #
+            # Read OAR.XXX.stdout file
+            # 
+            list_pressure_gradient = []
+            list_Time = []
+            list_deltaT = []
+            for file in files :
+                #Pressure gradient 
+                previous_line = ""  # Stocke la ligne précédente
+                with open(self.directory + file, 'r') as f:
+                    for line in f:
+                        if line.startswith("Pressure gradient source: uncorrected Ubar"):  
+                            if previous_line.startswith("time step continuity errors"):
+                                parts = line.split("pressure gradient = ")  
+                                if len(parts) > 1:  
+                                    pressure_gradient = parts[1].strip()  
+                                    list_pressure_gradient.append(float(pressure_gradient))
+                        previous_line = line
+
+                #Time
+                with open(self.directory + file, 'r') as f:
+                    for line in f:
+                        if line.startswith("Time ="):
+                            parts = line.split("Time = ")  
+                            if len(parts) > 1:  
+                                Time = parts[1].strip()  
+                                list_Time.append(float(Time))
+                #deltaT
+                with open(self.directory + file, 'r') as f:
+                        for line in f:
+                            if line.startswith("deltaT ="):
+                                parts = line.split("deltaT = ")  
+                                if len(parts) > 1:  
+                                    deltaT = parts[1].strip()
+                                    deltaT = deltaT.split()[0]  # To remove '< X' in the line
+                                    list_deltaT.append(float(deltaT))
+
+                #Adjust length of lists to get values while running case 
+                min_length = min(len(list_Time), len(list_deltaT), len(list_pressure_gradient))
+
+                # Transform lists which have the same length
+                list_Time = list_Time[:min_length]
+                list_deltaT = list_deltaT[:min_length]
+                list_pressure_gradient = list_pressure_gradient[:min_length]
+
+                #
+                # Write in a .txt file
+                #
+                df = pd.DataFrame({'Time': list_Time,'deltaT': list_deltaT, 'grad(p)' : list_pressure_gradient })
+                df.to_csv(self.directory + "postProcessing/pressure_gradient.txt" , sep='\t', index=False)
+
+
+        #
+        # Read 'pressure_gradient.txt' file
+        #
+        df_grad_p = pd.read_csv(self.directory + "postProcessing/pressure_gradient.txt", delimiter="\t")
+
+        # Find the value of 'time_to_start_Avg' corresponding to the time at which the 
+        # time averaging of the fields start --> look for 'timeStart' in controlDict file 
+        timeStartAvg = []
+        with open(self.directory + 'system/controlDict', 'r') as f:
+            for line in f:
+                if 'timeStart' in line.split() : 
+                    timeStartAvg.append(line.split()[-1]) #Get only the value of timeStart and not the string 'timeStart'
+        timeStartAvg = timeStartAvg[0] #In the controlDict file, the first 'timeStart' corresponds to 'fieldAverage'
+                                       # the second corresponds to 'probes' --> we take the first
+
+        self.timeStartAvg = float(timeStartAvg[:-1]) # Remove the final ';' of the line and convert to float
+
+        #Compute average of pressure gradient
+        if 'deltaT' in df_grad_p : 
+            #If deltaT is computed (i.e adaptative time step), compute average deltaT weighted by deltaT
+            df_grad_p['grad(p)dt'] = df_grad_p['grad(p)'] * df_grad_p['deltaT']
+
+
+            #list of values
+            self.list_Time = df_grad_p['Time'].values
+            self.list_deltaT = df_grad_p['deltaT'].values
+            self.list_gradp = df_grad_p['grad(p)'].values
+
+            #Remove firsts seconds (if necessary) to get correct time average
+            if self.timeStartAvg > 0.0 : 
+                mask = np.where(df_grad_p['Time'] > self.timeStartAvg)[0]  #Get value of time where time is greater than time_to_start
+                df_grad_p['Time'] = df_grad_p['Time'][mask]
+                df_grad_p['deltaT'] = df_grad_p['deltaT'][mask]
+                df_grad_p['grad(p)'] = df_grad_p['grad(p)'][mask]
+                df_grad_p['grad(p)dt'] = df_grad_p['grad(p)dt'][mask]
+
+            df_sum = df_grad_p.sum()
+            #Give attributes 
+            #Single value
+            self.grad_p_bar = - (df_sum['grad(p)dt'] / df_sum['deltaT']) * self.rho   #[Pa/m]
 
     def compute_simulations_data(self) :
         """
@@ -289,6 +679,8 @@ class simuPostPro(object):
         else : 
             #If 'Description.ods' in the folder --> set quantities to zero
             self.phif, self.phi, self.Rep, self.nu = np.nan, np.nan, np.nan, np.nan, 
+
+       
 
     def compute_profiles(self) :
         """
@@ -787,9 +1179,9 @@ class simuPostPro(object):
         var_to_compute_TKE = ['UUbar','VVbar','WWbar', f'U{s}bar0',f'U{s}bar1',f'U{s}bar2'  ]
         if any(v not in self.variables for v in var_to_compute_TKE):
             #If a variable is missing for computing the TKE : each component = 0 
-            Uprime2 = np.zeros(len(simu.x)) #Set to zero
-            Vprime2 = np.zeros(len(simu.x)) #Set to zero
-            Wprime2 = np.zeros(len(simu.x)) #Set to zero
+            Uprime2 = np.zeros(len(self.x)) #Set to zero
+            Vprime2 = np.zeros(len(self.x)) #Set to zero
+            Wprime2 = np.zeros(len(self.x)) #Set to zero
         else : 
             Uprime2 = self.UUbar - Ubar0 * Ubar0 
             Vprime2 = self.VVbar - Ubar1 * Ubar1
@@ -806,7 +1198,7 @@ class simuPostPro(object):
             k_SGS_per_cell = self.k_bbar
         else :
             #If SGS turbulence has not been computed :  
-            k_SGS_per_cell = np.zeros(len(simu.x)) #Set to zero
+            k_SGS_per_cell = np.zeros(len(self.x)) #Set to zero
 
 
         #Total TKE
@@ -880,7 +1272,7 @@ class simuPostPro(object):
                                 'Up','W',
                                 'q25TKE','q75TKE',
                                 'q75u_star', 'q25u_star',
-                                'phif', 'Rep','phi','nu'
+                                'phif', 'Rep','phi','nu',
                                 ]:
                 if hasattr(self, scalar_name):
                     var = ds.createVariable(scalar_name, 'f8')

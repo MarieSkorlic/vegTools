@@ -89,9 +89,9 @@ class simuPostPro(object):
             if os.path.exists(self.directory + 'postProcessing/pressure_gradient.txt') : 
                 #If 'pressure_gradient.txt' exists --> remove it 
                 os.system(f'rm -r {self.directory}/postProcessing/pressure_gradient.txt')
-            if os.path.exists(self.directory + 'postProcessing/OARfilesDATA.txt') : 
-                #If 'OARfilesDATA.txt' exists --> remove it 
-                os.system(f'rm -r {self.directory}/postProcessing/OARfilesDATA.txt')
+            # if os.path.exists(self.directory + 'postProcessing/OARfilesDATA.txt') : 
+            #     #If 'OARfilesDATA.txt' exists --> remove it 
+            #     os.system(f'rm -r {self.directory}/postProcessing/OARfilesDATA.txt')
         
         
         """
@@ -689,11 +689,11 @@ class simuPostPro(object):
 
         # ---- Viscous Stress [Pa]
         #If not gradient computed
-        if not hasattr(self,'grad_Ubar6') : 
+        if not np.logical_or(hasattr(self,'grad_Ubar6'),hasattr(self,'grad_U_bbar6')) : 
             gradUbar_mean = np.zeros(len(np.unique(np.round(self.z , 6)))) #Set to zero
         else : 
             #If gradient computed
-            gradUbar_mean = get_profiles([self.grad_Ubar6],self.z,self.V)[0]
+            gradUbar_mean = get_profiles([getattr(self,f'grad_U{s}bar6')],self.z,self.V)[0]
         
         viscous_stress = rho * gradUbar_mean * self.nu
         self.profiles['viscous_stress'] = viscous_stress
@@ -708,10 +708,14 @@ class simuPostPro(object):
         self.profiles['reynolds_stress_resol'] = reynolds_stress_resol
         
         #SGS Reynolds stresses
-        if not hasattr(self, 'turbulenceProperties_kbar') :
+        if not np.logical_or(hasattr(self, 'turbulenceProperties_Rbar2'),hasattr(self,'R_bbar2')) :
             reynolds_stress_SGS = np.zeros(len(np.unique(np.round(self.z , 6)))) #Set to zero
-        else : 
+        elif hasattr(self, 'turbulenceProperties_Rbar2') : 
+            # SGS Reynolds stress for pimpleFoam simulations
             reynolds_stress_SGS = rho * get_profiles([- self.turbulenceProperties_Rbar2] , self.z , self.V)[0]
+        elif hasattr(self, 'R_bbar2') : 
+            # SGS Reynolds stress for sedFoam simulations
+            reynolds_stress_SGS = rho * get_profiles([- self.R_bbar2] , self.z , self.V)[0]
         
         self.profiles['reynolds_stress_SGS'] = reynolds_stress_SGS
             
@@ -723,6 +727,7 @@ class simuPostPro(object):
         Ubar_Wbar_mean, Ubar_mean, Wbar_mean = get_profiles([Ubar0 * Ubar2 , Ubar0 , Ubar2],self.z , self.V)
         disp_stress = - rho * (Ubar_Wbar_mean - Ubar_mean * Wbar_mean)
         self.profiles['disp_stress'] = disp_stress
+
 
     def compute_profiles_TKE(self , rho = 1000) :
         #in sedFoam velocity is U_b and in pimpleFoam velocity is U
@@ -905,7 +910,7 @@ class simuPostPro(object):
             Ubar1 = np.zeros(len(self.z)) #Set to zero
             Ubar2 = np.zeros(len(self.z)) #Set to zero
         # -- 
-        if hasattr(self,'UWbar') :
+        if not np.logical_or(hasattr(self,'UWbar'),hasattr(self,f'grad_U{s}bar6')) :
             # If UWbar not computed, do not compute terms for 
             # DKE budget
             unique_z = np.unique(np.round(self.z , 6))

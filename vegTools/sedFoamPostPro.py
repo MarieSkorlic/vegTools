@@ -30,7 +30,7 @@ import h5py
 import os, sys
 import mathtools
 from mathtools import integrate_slice
-from vegTools.functions import get_dz_slice, get_dS_bottom
+from vegTools.functions import get_dz_slice, get_dS_bottom,get_profiles
 
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
@@ -480,8 +480,8 @@ class sedFoamPostPro(object):
         self.nz = nz
         self.pbed = pbed
         self.pointer = pointer
-        self.createtime()#Keep unstructured array (to compute profiles with 'get_profiles.py')
-    
+        self.createtime()#Keep unstructured array (to compute profiles with 'get_profiles.py'
+          
 
     def createtime(self):
         # List entries in the case directory
@@ -519,7 +519,18 @@ class sedFoamPostPro(object):
         self.time = np.array(time)[order]
         self.tread = [tread[i] for i in order]
         self.Nt = len(self.tread)
-          
+
+        #Compute dt (dt between time folders)
+        self.dt = np.zeros(self.Nt - 1)
+        for i in range(len(self.dt)) :
+            self.dt[i] = self.time[i+1] - self.time[i]
+        
+        #Compute time of time averaging
+        self.id_timeStart_Avg = 0
+        while not os.path.exists(self.directory + str(self.time[self.id_timeStart_Avg]) +'/U.bMean') : 
+            self.id_timeStart_Avg = self.id_timeStart_Avg + 1
+        self.id_timeStart_Avg = self.id_timeStart_Avg - 1 
+        self.timeStartAvg = self.time[self.id_timeStart_Avg]
 
     def postProcess(self):
         """
@@ -535,19 +546,27 @@ class sedFoamPostPro(object):
                (average over depth) [-] (size : (n2d,Nt))
              - phis_susp : Average fraction of volume fraction in suspension layer 
                (average over depth) [-] (size : (n2d,Nt))
+
+            - macro_zbed : macroscopic position of bed, NOT averaged in time [-] (size : Nt)
+            - macro_zbedload : macroscipic position of bedload layer [-] (size : Nt)
         #
         # Time averaged fields
         #             
              - transport_rate_simu : Integrated over depth the quantity: phis * (velcoity of particles) / (rhos * omega_0 * ds) [-]
-             - ustar_simu : Friction velocity at the bed [m/s] (size : (n2d,Nt))
+             - self.transport_rate_simu_bed_load : Integrated over depth in bedload layer the quantity: phis * (velcoity of particles) / (rhos * omega_0 * ds) [-]
+             -self.transport_rate_simu_suspended : Integrated over depth in suspended layer the quantity: phis * (velcoity of particles) / (rhos * omega_0 * ds) [-]
+             - TauBed_simu = Bed friction [kg/(ms²)] (size : (n2d,Nt))
+             - kt_star : Dimensionless TKE at first cell above the bed [-] (size : (n2d,Nt))
              - transport_rate_Yang_et_Nepf : Transport rate using Yang et Nepf law (2018) [-] (size : (n2d,Nt))
              - error_transport : Error of transport between simulation and transport_rate_Yang_et_Nepf [%] (size : (n2d,Nt))
+             - zbedbar : Position of bed averaged in time  (based on writeTime folder from OF) [m] (size : (n2d,Nt))
+             - zbedloadbar : Position (in z direction) of the bedload layer (based on writeTime folder from OF) [m] (size : (n2d,Nt))
 
              - macro_kt_star : macroscopic dimensionless TKE, averaged in time [-] (size : Nt)
              - macro_transport_rate_simu : macroscopic dimensionless transport rate from simulations, averaged in time [-] (size : Nt)
              - macro_transport_rate_Yang_et_Nepf : macroscopic dimensionless transport rate from Yang et Nepf (2018), averaged in time [-] (size : Nt)
              - macro_tau_star : macroscopic dimensionless bed friction, averaged in time [-] (size : Nt)
-             - macro_zbed : #macroscopic position of bed, NOT averaged in time [-] (size : Nt)
+             - macro_zbedbar : macroscopic position of bed averaged in time (based on writeTime folder from OF) [m] (size : Nt)
         """
         self.quantities = {} #Dict which stores each data
 
@@ -555,37 +574,50 @@ class sedFoamPostPro(object):
         k = -1 #Index for the time
         
         #### Create arrays for data of shape (n2d,Nt)
-        #
-        # Instantanneous fields
-        #
+        
         self.zbed = np.zeros((self.n2d, self.Nt)) #Elevation of the bed
         self.zbedload = np.zeros((self.n2d, self.Nt)) #Elevation of bed load layer
         self.phis_bedload = np.zeros((self.n2d, self.Nt)) #Average value of volume fraction in bedload layer
         self.phis_susp = np.zeros((self.n2d, self.Nt)) #Average value of volume fraction in supsension layer
         
         #
-        # Time aveaged fields
+        # Time averaged fields
         #
         self.transport_rate_simu = np.zeros((self.n2d, self.Nt)) #Integrated value of transport rate above the bed
-        self.ustar_simu = np.zeros((self.n2d, self.Nt)) #Friction velocity at the bed 
+        self.transport_rate_simu_bed_load = np.zeros((self.n2d, self.Nt))#In the bedload layer
+        self.transport_rate_simu_suspended = np.zeros((self.n2d, self.Nt)) #Integrated value of transport rate in the suspension layer
+        self.TauBed_simu = np.zeros((self.n2d, self.Nt)) #Bed friction
         self.kt_star = np.zeros((self.n2d, self.Nt)) #Dimensionless TKE
         self.transport_rate_Yang_et_Nepf = np.zeros((self.n2d, self.Nt)) #Transport rate using Yang et Nepf law (2018)
         self.error_transport = np.zeros((self.n2d, self.Nt)) #Error in transport rate 
+        self.zbedbar = np.zeros((self.n2d, self.Nt)) # Position of bed (based on writeTime folder from OF)
+        self.zbedloadbar = np.zeros((self.n2d, self.Nt)) #Position of bedloadlayer
 
         #### Create arrays for data of shape (Nt) (i.e macroscopic data)
+        #
+        # Instantanneous fields
+        #
+        self.macro_zbed = np.zeros(self.Nt) #macroscopic position of bed
+        self.macro_zbedload = np.zeros(self.Nt) #Macroscopic position of bedload layer
+
+        #
+        # Time averaged fields
+        #
         self.macro_kt_star = np.zeros(self.Nt) #dimensionless TKE
         self.macro_transport_rate_simu = np.zeros(self.Nt) #dimensionless Transport rate from simulation
         self.macro_transport_rate_Yang_et_Nepf = np.zeros(self.Nt) #dimensionless Transport rate from Yang & Nepf (2018)
         self.macro_tau_star = np.zeros(self.Nt) #dimensionless bed friction
-        self.macro_zbed = np.zeros(self.Nt) #macroscopic position of bed
+        self.macro_zbedbar = np.zeros(self.Nt) #macroscopic position of bed
+        self.macro_zbedloadbar = np.zeros(self.Nt) #macroscopic position of bedload layer
 
 
 
         #Define array of 'ordered' quantities from OF 
         alpha = np.zeros((self.n2d, self.nz, self.Nt))
+        alpha_abar = np.zeros((self.n2d, self.nz, self.Nt))
         U_a = np.zeros((self.n2d, self.nz, self.Nt))
         U_aalpha_abar = np.zeros((self.n2d, self.nz, self.Nt))
-        ustar_simu = np.zeros((self.n2d, self.nz, self.Nt))
+        TauBed_simu = np.zeros((self.n2d, self.nz, self.Nt))
         kt_star = np.zeros((self.n2d, self.nz, self.Nt))
         transport_rate_Yang_et_Nepf = np.zeros((self.n2d, self.nz, self.Nt))
         error_transport = np.zeros((self.n2d, self.nz, self.Nt))
@@ -620,6 +652,13 @@ class sedFoamPostPro(object):
             #
             # Time averaged fields
             #
+            # - Volume fraction of particles
+            if os.path.exists(self.directory + t +'/alpha.aMean') : 
+                alpha_abar_uns = fluidfoam.readscalar(self.directory , t, 'alpha.aMean', verbose=True, precision=13)
+            else : 
+                alpha_abar_uns = np.zeros(len(alphauns))
+            alpha_abar[:, :, k] = alpha_abar_uns[self.pointer]
+
 
             # - Velocity x volume fraction of particles (averaged in time) (streamwise direction)
             if os.path.exists(self.directory + t +'/U_aalpha_aMean') : 
@@ -636,8 +675,25 @@ class sedFoamPostPro(object):
             else : 
                 Taubbar_uns = np.zeros((9,len(alphauns)))
                 Tauabar_uns = np.zeros((9,len(alphauns)))
-            ustar_simu[:,:,k] = np.sqrt(np.abs(Taubbar_uns[0][self.pointer] + Tauabar_uns[0][self.pointer])/self.rho)
-            
+            # TauBed_simu[:,:,k] = Taubbar_uns[0][self.pointer] + Tauabar_uns[0][self.pointer]
+            # TauBed_simu[:,:,k] = ((Taubbar_uns[0][self.pointer] + Tauabar_uns[0][self.pointer]) ##(XX component)
+            #                     + (Taubbar_uns[4][self.pointer] + Tauabar_uns[4][self.pointer]) ##(YY component)
+            #                     + (Taubbar_uns[8][self.pointer] + Tauabar_uns[8][self.pointer]) ##(ZZ component)
+            #                     )
+
+            #Autre méthode --> FAUSSE
+            # Taux = (Taubbar_uns[0] + Tauabar_uns[0]) + (Taubbar_uns[3] + Tauabar_uns[3]) + (Taubbar_uns[6] + Tauabar_uns[6])
+            # Tauy = (Taubbar_uns[1] +  Tauabar_uns[1]) + (Taubbar_uns[4] +  Tauabar_uns[4]) + (Taubbar_uns[7] +  Tauabar_uns[7])
+            # Tauz = (Taubbar_uns[2] + Tauabar_uns[2]) + (Taubbar_uns[5] + Tauabar_uns[5]) + (Taubbar_uns[8] + Tauabar_uns[8])
+            # TauBed_simu[:,:,k] = np.sqrt((Taux[self.pointer])**2 + (Tauy[self.pointer])**2 + (Tauz[self.pointer])**2)
+
+            # Supposant que le vecreur normal est toujours ez = (0,0,1)
+            Tauxz = (Taubbar_uns[6] + Tauabar_uns[6])
+            Tauyz = (Taubbar_uns[7] +  Tauabar_uns[7]) 
+            Tauzz = (Taubbar_uns[8] + Tauabar_uns[8])
+            TauBed_simu[:,:,k] = np.sqrt((Tauxz[self.pointer])**2 + (Tauyz[self.pointer])**2 + (Tauzz[self.pointer])**2)
+
+
 
             # - SGS TKE (averaged in time)
             if os.path.exists(self.directory + t +'/k.bMean') : 
@@ -684,17 +740,22 @@ class sedFoamPostPro(object):
                 if np.isnan(alpha[i,:, t]).any():
                     pass
                 else:
+                    #
+                    # Instantanneous fields
+                    # 
+
                     ## -- ##
+                    #zbed calculé avec la condition instantannée
                     bedcondi = np.min(np.where(alpha[i, :, t] <= self.asint)[0])
                     self.zbed[i, t] = self.Zb[i,bedcondi]
                     self.quantities['zbed'] = self.zbed
-                    
+
                     ## -- ##
                     bedloadcondi = np.min(np.where(alpha[i, :, t] <= self.asusp)[0])
                     self.zbedload[i,t] = self.Zb[i,bedloadcondi]
                     self.quantities['zbedload'] = self.zbedload
 
-                    ## -- ##
+                    ## -- ##                             
                     self.phis_bedload[i,t] = (np.sum(self.V[i, :] * alpha[i, :, t],
                                                     where=np.logical_and(self.Zb[i, :] <= self.zbedload[i,t],
                                                                     self.Zb[i, :] >= self.zbed[i,t]))
@@ -711,26 +772,63 @@ class sedFoamPostPro(object):
                                             )
                     self.quantities['phis_susp'] = self.phis_susp
 
-                    ## -- ##
+
+                    #
+                    # Time averaged fields
+                    # 
+
+                    ## -- ## Time averaged global transport rate
                     #Settling velocity of a particle in a fluid at rest
                     s = self.rhos / self.rho
                     omega_0 = np.sqrt((s-1) * self.g* self.ds) * ((np.sqrt((2/3) + (36 * self.nu ** 2)/((s-1) * self.g * self.ds**3)))
                              - np.sqrt((36*self.nu**2)/((s-1) * self.g * self.ds**3)))
-                             
-                    self.transport_rate_simu[i,t] = (np.sum(U_aalpha_abar[i,:,t] * self.dz_slice[:],
-                                                     where = self.Zb[i, :] > self.zbed[i,t])) / (self.rhos * omega_0 * self.ds)
+
+                    self.transport_rate_simu[i,t] = (self.rhos *  np.sum(U_aalpha_abar[i,:,t] * self.dz_slice[:])) / (self.rhos * omega_0 * self.ds)
                     self.quantities['transport_rate_simu'] = self.transport_rate_simu
+
+                    ## -- ## Time averaged bedload transport rate
+                    self.transport_rate_simu_bed_load[i,t] = ((self.rhos *  
+                                                     np.sum(U_aalpha_abar[i,:,t] * self.dz_slice[:],
+                                                     where = np.logical_and(self.Zb[i, :] > self.zbed[i,t], self.Zb[i, :] < self.zbedload[i,t]))) 
+                                                    / (self.rhos * omega_0 * self.ds))
+                    self.quantities['transport_rate_simu_bed_load'] = self.transport_rate_simu_bed_load
+
+                    ## -- ## Time averaged suspended transport rate
+                    self.transport_rate_simu_suspended[i,t] = ((self.rhos *  
+                                                     np.sum(U_aalpha_abar[i,:,t] * self.dz_slice[:],where = self.Zb[i, :] > self.zbedload[i,t])) 
+                                                    / (self.rhos * omega_0 * self.ds))
+                    self.quantities['transport_rate_simu_suspended'] = self.transport_rate_simu_suspended
+
 
 
                     ## -- ##
-                    self.ustar_simu[i,t] = ustar_simu[i,bedloadcondi,t]
-                    self.quantities['ustar_simu'] = self.ustar_simu
+                    id_abovebedload = np.min(np.where(self.Zb[i, :] > self.zbedload[i,t])[0])
+                    self.TauBed_simu[i,t] = TauBed_simu[i,id_abovebedload,t] 
+                    self.quantities['TauBed_simu'] = self.TauBed_simu
 
                     ## -- ##                      
                     #kt_star computed at first value above the bed
-                    id_abovebed = np.min(np.where(self.Zb[i, :] > self.zbed[i,t])[0])
-                    self.kt_star[i,t] = kt_star[i,id_abovebed,t]
+                    #Défintion problématique (car dépend de la position instantannée du lit)
+                    # id_abovebed = np.min(np.where(self.Zb[i, :] > self.zbed[i,t])[0])
+                    # self.kt_star[i,t] = kt_star[i,id_abovebed,t]
+                    # self.quantities['kt_star'] = self.kt_star
+
+
+                    #Définition problématique (car pourait se trouver à un instant dans le lit (donc fausse grandement la moyenne))
+                    # id_abovebed = np.min(np.where(self.Zb[i, :] > self.zbedbar[i,t])[0])
+                    # self.kt_star[i,t] = kt_star[i,id_abovebed,t]
+                    # self.quantities['kt_star'] = self.kt_star
+
+                    # Comparaison avec la position moyenne du lit au dernier pas de temps
+                    # Pas bon non plus
+                    # id_abovebed = np.min(np.where(self.Zb[i, :] > self.zbedbar[i,-1])[0])
+                    # self.kt_star[i,t] = kt_star[i,id_abovebed,t]
+                    # self.quantities['kt_star'] = self.kt_star
+
+                    #kt* moyenne sur toute la colonne d'eau (au dessus du lit) 
+                    self.kt_star[i,t] = np.sum(kt_star[i,:,t] * self.dz_slice[:], where = self.Zb[i,:] > self.zbedbar[i,t]) / np.sum(self.dz_slice[:])
                     self.quantities['kt_star'] = self.kt_star
+
 
                     ## -- ##                      
                     #Yang et Nepf law
@@ -758,17 +856,48 @@ class sedFoamPostPro(object):
                             / np.abs(self.transport_rate_Yang_et_Nepf[i,t])) * 100
                     self.quantities['error_transport'] = self.error_transport
 
+                    ## -- ##
+                    #zbed calculé avec les sorties de OF
+                    if self.time[t] <= self.timeStartAvg : 
+                        #If before averaging fields in OF --> set to instantanneous field 
+                        self.zbedbar[i,t] = self.zbed[i, t]
+                    else : 
+                        self.zbedbar[i,t] = np.sum(self.zbed[i,self.id_timeStart_Avg:t] * self.dt[self.id_timeStart_Avg:t]) / np.sum(self.dt[self.id_timeStart_Avg:t])
+                    self.quantities['zbedbar'] = self.zbedbar
+                    
+                    ## -- ##
+                    #zbedload calculé avec les sorties OF 
+                    if self.time[t] <= self.timeStartAvg : 
+                        #If before averaging fields in OF --> set to instantanneous field 
+                        self.zbedloadbar[i,t] = self.zbedload[i, t]
+                    else : 
+                        self.zbedloadbar[i,t] = np.sum(self.zbedload[i,self.id_timeStart_Avg:t] * self.dt[self.id_timeStart_Avg:t]) / np.sum(self.dt[self.id_timeStart_Avg:t])
+                    self.quantities['zbedloadbar'] = self.zbedloadbar
+
         #
         # Compute and get the attributes (for (Nt) shape arrays)
         #
         for t in range(self.Nt) : 
+
+            #
+            # Instantanneous fields
+            # 
             ## -- ##
+            self.macro_zbed[t] = np.sum(self.zbed[:,t] * self.dS_bottom) / np.sum(self.dS_bottom)
+            self.quantities['macro_zbed'] = self.macro_zbed
+            
+            ## -- ##
+            self.macro_zbedload[t] = np.sum(self.zbedload[:,t] * self.dS_bottom) / np.sum(self.dS_bottom)
+            self.quantities['macro_zbedload'] = self.macro_zbedload
+
+
+            #
+            # Time averaged fields
+            # 
+            ## -- ## 
+            #kt* computed one cell above the bed at each position i in n2d
             self.macro_kt_star[t] = np.sum(self.kt_star[:,t] * self.dS_bottom) / np.sum(self.dS_bottom)
             self.quantities['macro_kt_star'] = self.macro_kt_star
-
-            ## -- ##
-            self.macro_tau_star[t] = (np.sum(self.rho * self.ustar_simu[:,t]**2 * self.dS_bottom ) / (np.sum(self.dS_bottom))) / ((self.rhos - self.rho) * self.g * self.ds)
-            self.quantities['macro_tau_star'] = self.macro_tau_star
 
             ## -- ##
             self.macro_transport_rate_simu[t] = np.sum(self.transport_rate_simu[:,t] * self.dS_bottom) / np.sum(self.dS_bottom)
@@ -780,20 +909,24 @@ class sedFoamPostPro(object):
             elif self.macro_kt_star[t] < 0.95  : 
                 self.macro_transport_rate_Yang_et_Nepf[t] = 2.15 * np.exp(-2.06 /self.macro_kt_star[t] )
             elif np.logical_and(self.macro_kt_star[t] >= 0.95,self.macro_kt_star[t] < 2.74 ) : 
-                self.macro_transport_rate_Yang_et_Nepf[t] = 0.27 * (self.kt_star[t])**3
+                self.macro_transport_rate_Yang_et_Nepf[t] = 0.27 * (self.macro_kt_star[t])**3
             else : 
                 self.macro_transport_rate_Yang_et_Nepf[i,t] = np.nan
             self.quantities['macro_transport_rate_Yang_et_Nepf'] = self.macro_transport_rate_Yang_et_Nepf
 
             ## -- ##
-            self.macro_zbed[t] = np.sum(self.zbed[:,t] * self.dS_bottom) / np.sum(self.dS_bottom)
-            self.quantities['macro_zbed'] = self.macro_zbed
+            self.macro_tau_star[t] = (np.sum(self.TauBed_simu[:,t] * self.dS_bottom ) / (np.sum(self.dS_bottom))) / ((self.rhos - self.rho) * self.g * self.ds)
+            self.quantities['macro_tau_star'] = self.macro_tau_star
 
+            ## -- ##
+            self.macro_zbedbar[t] = np.sum(self.zbedbar[:,t] * self.dS_bottom) / np.sum(self.dS_bottom)
+            self.quantities['macro_zbedbar'] = self.macro_zbedbar
 
-            
+            ## -- ##
+            self.macro_zbedloadbar[t] = np.sum(self.zbedloadbar[:,t] * self.dS_bottom) / np.sum(self.dS_bottom)
+            self.quantities['macro_zbedloadbar'] = self.macro_zbedloadbar
 
-        
-                        
+              
     def writeFilePostPro(self):
         path = os.path.join(self.directory, self.FolderSaveFiles, 'sedFoamPostPro.h5')
         with h5py.File(path, 'w') as hf:
